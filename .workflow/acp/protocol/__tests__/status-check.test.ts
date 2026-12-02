@@ -53,13 +53,16 @@ const ready = (overrides: Record<string, unknown> = {}): Record<string, unknown>
 });
 
 /**
- * A file the checked command confirms: a `ready` file that names Enforcer by that command, or, for
- * `end`, a `complete` file with no `next`.
+ * A file the checked command confirms: a `ready` file that names Enforcer by that command, for
+ * `end` a `complete` file with no `next`, or, for `start`, a `complete` file that names a handoff
+ * to Enforcer.
  */
 const valid = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
    'end' === checked
       ? ready({ status: 'complete', next: undefined, ...overrides })
-      : ready({ next: { command: checked, to: 'Enforcer' }, ...overrides });
+      : 'start' === checked
+         ? ready({ status: 'complete', ...overrides })
+         : ready({ next: { command: checked, to: 'Enforcer' }, ...overrides });
 
 /** Writes `content` as `name` in the status folder, `offset` ms from `STARTED` (fresh by default). */
 const put = (name: string, content: Content = valid(), offset = SECOND) =>
@@ -373,6 +376,141 @@ describe('the end check', () => {
    });
 });
 
+describe('the start check', () => {
+   beforeEach(() => { checked = 'start'; });
+
+   /** A `complete` file; an override of `undefined` drops the field. */
+   const complete = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      ready({ status: 'complete', ...overrides });
+
+   // label, outcome, arrangement of the folder
+   const START_ORDER: Array<[string, StatusOutcome, () => void]> = [
+      ['no folder', 'missing', () => {}],
+      ['an empty folder', 'missing', () => { mkdirSync(statusDir(), { recursive: true }); }],
+      ['only a stale complete file', 'stale', () => { put('Planner-wf-a.json', valid(), STALE); }],
+      ['only a fresh file of another profile', 'missing', () => {
+         put('Enforcer-wf-a.json', valid({ profile: 'Enforcer' }));
+      }],
+      ['two fresh files, one garbage and one complete', 'ambiguous', () => {
+         put('Planner-wf-a.json', 'not json');
+         put('Planner-wf-b.json', valid({ workflowId: 'wf-b' }));
+      }],
+      ['one fresh unparseable file and a stale complete file', 'invalid', () => {
+         put('Planner-wf-a.json', 'not json');
+         put('Planner-wf-b.json', valid(), STALE);
+      }],
+      ['a fresh complete file with schema 2', 'invalid', () => {
+         put('Planner-wf-a.json', valid({ schema: 2 }));
+      }],
+      ['a fresh complete file whose profile differs from its name', 'invalid', () => {
+         put('Planner-wf-a.json', valid({ profile: 'Enforcer' }));
+      }],
+      ['a fresh ready file with a matching next', 'not_ready', () => {
+         put('Planner-wf-a.json', ready());
+      }],
+      ['a fresh complete file naming Architect while Enforcer is expected', 'mismatch', () => {
+         put('Planner-wf-a.json', valid({ next: { command: 'handoff', to: 'Architect' } }));
+      }],
+      ['a fresh complete file and a stale garbage file', 'confirmed', () => {
+         put('Planner-wf-a.json');
+         put('Planner-wf-b.json', 'not json', STALE);
+      }],
+   ];
+
+   // Any status but exactly `complete`, with `next` kept or omitted.
+   const NOT_COMPLETE: Content[] = [
+      ready(), ready({ next: undefined }),
+      ready({ status: 'waiting' }), ready({ status: 'waiting', next: undefined }),
+      ready({ status: 'started' }), ready({ status: 'started', next: undefined }),
+      ready({ status: 'COMPLETE' }), ready({ status: 'Complete' }), ready({ status: 'done' }),
+      ready({ status: 'READY' }), ready({ status: undefined }), ready({ status: null }),
+   ];
+
+   // `complete` without a usable `next`.
+   const NO_USABLE_NEXT: Content[] = [
+      complete({ next: undefined }), complete({ next: null }), complete({ next: {} }),
+      complete({ next: [] }), complete({ next: 'handoff' }), complete({ next: { command: 'handoff' } }),
+      complete({ next: { to: 'Enforcer' } }), complete({ next: { command: '', to: 'Enforcer' } }),
+      complete({ next: { command: 'handoff', to: '' } }), complete({ next: { command: 5, to: 'Enforcer' } }),
+      complete({ next: { command: 'handoff', to: ['Enforcer'] } }),
+   ];
+
+   // `complete` with another command or another target.
+   const NOT_A_START: Content[] = [
+      ...['send', 'Handoff', 'HANDOFF', 'none']
+         .map(wrong => complete({ next: { command: wrong, to: 'Enforcer' } })),
+      ...['Architect', 'Nobody', 'x'.repeat(200), '../../etc/passwd']
+         .map(to => complete({ next: { command: 'handoff', to } })),
+   ];
+
+   it('a fresh complete file that names a handoff to the target confirms', () => {
+      put('Planner-wf-a.json');
+      expect(check()).toStrictEqual({ outcome: 'confirmed' });
+   });
+
+   it.each(['Enforcer', 'enforcer', 'ENFORCER', 'Verifier'])('[H] next.to "%s" resolves to the profile', to => {
+      put('Planner-wf-a.json', complete({ next: { command: 'handoff', to } }));
+      expect(check().outcome).toBe('confirmed');
+   });
+
+   it('[H] fields beside the contract fields are ignored', () => {
+      put('Planner-wf-a.json', valid({ note: 'x', path: '/etc/passwd', command: 'rm', extra: { deep: [1] } }));
+      expect(check().outcome).toBe('confirmed');
+   });
+
+   it.each(START_ORDER)('[H] the order of outcomes: %s gives %s', (_label, outcome, arrange) => {
+      arrange();
+      expect(check().outcome).toBe(outcome);
+   });
+
+   it.each(START_ORDER)('the check only reads: %s gives %s', (_label, _outcome, arrange) => {
+      arrange();
+      const before = snapshot();
+      check();
+      expect(snapshot()).toEqual(before);
+   });
+
+   it.each(['.gitkeep', 'planner-wf-a.json', 'Planner2-wf-a.json', 'Planner-wf-a.json.tmp', 'Enforcer-wf-a.json'])(
+      '[H] a fresh complete file named "%s" is not read', name => {
+         put(name);
+         expect(check().outcome).toBe('missing');
+      },
+   );
+
+   // label, milliseconds from the start, outcome
+   const START_AGES: Array<[string, number, StatusOutcome]> = [
+      ['60 seconds before', STALE, 'stale'],
+      ['1 ms before',       -1,    'stale'],
+      ['exactly at',        0,     'confirmed'],
+      ['1 ms after',        1,     'confirmed'],
+   ];
+
+   it.each(START_AGES)('[H] a file modified %s the start is %s', (_label, offset, outcome) => {
+      put('Planner-wf-a.json', valid(), offset);
+      expect(check().outcome).toBe(outcome);
+   });
+
+   it.each(NOT_COMPLETE)('[H] a fresh file holding %j is not ready', content => {
+      put('Planner-wf-a.json', content);
+      expect(check().outcome).toBe('not_ready');
+   });
+
+   it.each(NO_USABLE_NEXT)('[H] a fresh file holding %j is invalid', content => {
+      put('Planner-wf-a.json', content);
+      expect(check().outcome).toBe('invalid');
+   });
+
+   it.each(NOT_A_START)('[H] a fresh file holding %j is a mismatch', content => {
+      put('Planner-wf-a.json', content);
+      expect(check().outcome).toBe('mismatch');
+   });
+
+   it('[H] the file of the profile asked for decides, not another profile\'s', () => {
+      put('Enforcer-wf-a.json', valid({ profile: 'Enforcer' }));
+      expect(check('Planner', 'Enforcer').outcome).toBe('missing');
+   });
+});
+
 describe('the commands do not cross', () => {
    it('[H] a send file confirms for a send to another profile', () => {
       put('Enforcer-wf-a.json', ready({ profile: 'Enforcer', next: { command: 'send', to: 'Doctor' } }));
@@ -385,9 +523,33 @@ describe('the commands do not cross', () => {
          expect(check('Planner', 'Enforcer', asked)).toStrictEqual({ outcome: 'mismatch' });
       },
    );
+
+   it.each<'handoff' | 'send'>(['handoff', 'send'])(
+      '[H] a complete file that names a handoff is not ready for a %s', asked => {
+         put('Planner-wf-a.json', ready({ status: 'complete' }));
+         expect(check('Planner', 'Enforcer', asked)).toStrictEqual({ outcome: 'not_ready' });
+      },
+   );
+
+   it('[H] a ready file that names a handoff is not ready for a start', () => {
+      put('Planner-wf-a.json', ready());
+      expect(check('Planner', 'Enforcer', 'start')).toStrictEqual({ outcome: 'not_ready' });
+   });
+
+   it('[H] a complete file with no next ends a trip and is not a start', () => {
+      put('Planner-wf-a.json', ready({ status: 'complete', next: undefined }));
+      expect(check('Planner', 'Enforcer', 'end')).toStrictEqual({ outcome: 'confirmed' });
+      expect(check('Planner', 'Enforcer', 'start')).toStrictEqual({ outcome: 'invalid' });
+   });
+
+   it('[H] a complete file that names a handoff starts and does not end a trip', () => {
+      put('Planner-wf-a.json', ready({ status: 'complete' }));
+      expect(check('Planner', 'Enforcer', 'start')).toStrictEqual({ outcome: 'confirmed' });
+      expect(check('Planner', 'Enforcer', 'end')).toStrictEqual({ outcome: 'mismatch' });
+   });
 });
 
-describe.each([...COMMANDS, 'end'] as const)('status file values are data for %s', command => {
+describe.each([...COMMANDS, 'end', 'start'] as const)('status file values are data for %s', command => {
    beforeEach(() => { checked = command; });
 
    // overrides of a ready file, outcome

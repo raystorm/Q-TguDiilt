@@ -5,9 +5,9 @@ import { end, say } from '../../drivers/__tests__/fake-governed-driver.js';
 import { useTempDir, writeFile } from '../../drivers/__tests__/catalog-fixtures.js';
 import { STATUS_DIR } from '../workflow-command.js';
 import {
-   type LogEntry, type LoopRig, act, createCx, eventsOf, handoffTurn, loopRig, loopRoutes, nextLine, openChat,
-   plannerToEnforcer, readyFile, scriptChain, sendLine, sendPrompt, sendTurn, statusFile, suggests,
-   suggestsSend, textsIn, throws, unconfirmed, wait,
+   type LogEntry, type LoopRig, act, completeFile, createCx, eventsOf, handoffTurn, loopRig, loopRoutes,
+   nextLine, openChat, plannerToEnforcer, readyFile, scriptChain, sendLine, sendPrompt, sendTurn,
+   statusFile, suggests, suggestsSend, textsIn, throws, unconfirmed, unconfirmedStart, wait,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
@@ -35,16 +35,18 @@ describe('the automated changeover process: logging', () => {
       expect(eventsOf(rig.logger, 'changeover_sent').every(entry => 'info' === entry.level)).toBe(true);
    });
 
-   it('a typed handoff logs only the start, as hop 1, with no profile before it', async () => {
+   it('a typed handoff logs only the start, as hop 1', async () => {
       const rig = makeRig();
+      rig.scripted.alpha.script([say('Planner works.')]);
       rig.scripted.alpha.script(handoffTurn(rig, 'Enforcer'));
       rig.scripted.beta.script([say('Reviewed.')]);
       const sessionId = await openChat(rig);
+      await sendPrompt(rig, sessionId, 'as Planner go');
 
       await sendPrompt(rig, sessionId, '@handoff');
 
       expect(dataOf(rig, 'changeover_sent')).toEqual([
-         { sessionId, to: 'Enforcer', trigger: 'start', profileHop: 1 },
+         { sessionId, from: 'Planner', to: 'Enforcer', trigger: 'start', profileHop: 1 },
       ]);
    });
 
@@ -69,6 +71,15 @@ describe('the automated changeover process: logging', () => {
       ['handoff_not_written', async (rig, id) => {
          rig.scripted.alpha.script([say('Done.')]);
          await sendPrompt(rig, id, '@handoff to=Planner');
+      }],
+      ['handoff_not_complete', async (rig, id) => {
+         rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
+         rig.scripted.alpha.script([act(() => rig.writeHandoff('Enforcer')), say('Handoff written.')]);
+         await sendPrompt(rig, id, 'as Planner go');
+      }],
+      ['no_profile', async (rig, id) => {
+         rig.scripted.alpha.script(handoffTurn(rig, 'Enforcer'));
+         await sendPrompt(rig, id, '@handoff to=Enforcer');
       }],
       ['abnormal_end', async (rig, id) => {
          rig.scripted.alpha.script([say('Cut.'), end('refused')]);
@@ -178,7 +189,7 @@ describe('the automated changeover process: logging', () => {
       expect(eventsOf(rig.logger, 'profile_switched')).toEqual([]);
    });
 
-   it('[H] a check is logged once for each suggestion, before the command it allows', async () => {
+   it('[H] a handoff check and a start check are logged for each hop, each before its command', async () => {
       const names = ['Planner', 'PromptEngineer', 'Architect', 'Doctor'];
       const rig   = makeRig(Object.fromEntries(names.map(name => [name, 'alpha'])));
       scriptChain(rig, 'alpha', names);
@@ -188,11 +199,15 @@ describe('the automated changeover process: logging', () => {
 
       expect(dataOf(rig, 'status_check')).toEqual([
          { sessionId, profile: 'Planner',        check: 'handoff', outcome: 'confirmed' },
+         { sessionId, profile: 'Planner',        check: 'start',   outcome: 'confirmed' },
          { sessionId, profile: 'PromptEngineer', check: 'handoff', outcome: 'confirmed' },
+         { sessionId, profile: 'PromptEngineer', check: 'start',   outcome: 'confirmed' },
          { sessionId, profile: 'Architect',      check: 'handoff', outcome: 'confirmed' },
+         { sessionId, profile: 'Architect',      check: 'start',   outcome: 'confirmed' },
       ]);
       const order = eventNamesOf(rig).filter(event => 'status_check' === event || 'changeover_sent' === event);
-      expect(order).toEqual(Array(3).fill(['status_check', 'changeover_sent', 'changeover_sent']).flat());
+      expect(order)
+         .toEqual(Array(3).fill(['status_check', 'changeover_sent', 'status_check', 'changeover_sent']).flat());
    });
 
    // outcome, how the folder is left: the one that continues, then the six that stop
@@ -212,7 +227,8 @@ describe('the automated changeover process: logging', () => {
 
       await sendPrompt(rig, sessionId, 'as Planner go');
 
-      expect(eventsOf(rig.logger, 'status_check')).toEqual([
+      const checks = eventsOf(rig.logger, 'status_check').filter(entry => 'handoff' === entry.data.check);
+      expect(checks).toEqual([
          {
             level: 'info', event: 'status_check',
             data:  { sessionId, profile: 'Planner', check: 'handoff', outcome },
@@ -317,6 +333,58 @@ describe('the automated changeover process: logging', () => {
       const cx  = createCx();
       arrange(dirOf());
       rig.scripted.alpha.script([say(nextLine('Enforcer'))]);
+
+      await sendPrompt(rig, await openChat(rig), 'as Planner go', cx);
+
+      const seen = JSON.stringify(rig.logger.entries) + textsIn(cx).join('');
+      for (const text of [MARKER, dirOf(), 'not a directory', 'scandir', 'illegal operation']) {
+         expect(seen).not.toContain(text);
+      }
+   });
+
+   it.each(unconfirmedStart)('a start check that gives %s logs the session, the profile and the outcome only',
+      async (outcome, arrange) => {
+         const rig = makeRig();
+         rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
+         rig.scripted.alpha.script([
+            act(() => { rig.writeHandoff('Enforcer'); arrange(rig, dirOf()); }), say('Handoff written.'),
+         ]);
+         const sessionId = await openChat(rig);
+
+         await sendPrompt(rig, sessionId, 'as Planner go');
+
+         expect(eventsOf(rig.logger, 'status_check').at(-1)).toEqual({
+            level: 'info', event: 'status_check',
+            data:  { sessionId, profile: 'Planner', check: 'start', outcome },
+         });
+      },
+   );
+
+   // where the marker sits, how the folder is left; each of these stops the start
+   const START_WITH_MARKER: Array<[string, (dir: string) => void]> = [
+      ['next.to', dir => { completeFile(dir, 'Planner', MARKER); }],
+      ['workflowId', dir => {
+         completeFile(dir, 'Planner', 'Enforcer', { workflowId: MARKER, status: 'waiting', next: undefined });
+      }],
+      ['an extra field', dir => {
+         completeFile(dir, 'Planner', 'Enforcer', { note: MARKER, status: 'started', next: undefined });
+      }],
+      ['the file name', dir => { statusFile(dir, `Planner-${MARKER}.json`, 'not json'); }],
+      ['a status folder that is a file', dir => {
+         rmSync(join(dir, STATUS_DIR), { recursive: true, force: true });
+         writeFile(join(dir, STATUS_DIR), 'x');
+      }],
+   ];
+
+   it.each(START_WITH_MARKER)('[H] %s of a status file at the start reaches neither the log nor the chat', async (
+      _label, arrange,
+   ) => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
+      rig.scripted.alpha.script([
+         act(() => { rig.writeHandoff('Enforcer'); arrange(dirOf()); }), say('Handoff written.'),
+      ]);
 
       await sendPrompt(rig, await openChat(rig), 'as Planner go', cx);
 

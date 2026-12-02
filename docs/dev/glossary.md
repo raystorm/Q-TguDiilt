@@ -564,13 +564,16 @@ are several suggestions.
 Status Check
 : What the Protocol Layer does before a Changeover Step sends `@handoff` or `@send`: it reads
 the Status Files of the session's profile and goes on only when exactly one fresh file says
-`ready` and names that command and the profile the Completion Block named. The check that ran
-is logged as `check`: `handoff`, `send` or `end` (see End Check).  
+`ready` and names that command and the profile the Completion Block named. Before `@start` it
+reads them again and goes on only when exactly one fresh file says `complete` and names a handoff
+to the profile the handoff file names; a chat with no profile stops there without a read. The
+check that ran is logged as `check`: `handoff`, `send`, `start` or `end` (see End Check).  
 The Completion Block prompts the read; the file confirms. The result is one of seven outcomes,
 decided in this order: `missing`, `stale`, `ambiguous`, `invalid`, `not_ready`, `mismatch`,
 `confirmed`. Only `confirmed` goes on; any other ends the steps with the stop reason
-`status_not_confirmed`, no chat line and a `status_check` log entry. Fresh means modified at or
-after the start of the turn. The check only reads, and a typed handoff or send skips it.
+`status_not_confirmed`, no chat line and a `status_check` log entry (for `start`: the stop
+reason `handoff_not_complete` and one chat line). Fresh means modified at or after the start of
+the turn. The check only reads. A typed handoff takes the `start` check; a typed send takes none.
 
 Profile Hop
 : One change of profile made by Changeover Steps.  

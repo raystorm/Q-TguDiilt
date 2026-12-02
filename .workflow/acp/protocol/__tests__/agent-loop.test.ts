@@ -5,7 +5,7 @@ import { useTempDir } from '../../drivers/__tests__/catalog-fixtures.js';
 import { sent } from '../../drivers/acp-driver-core/__tests__/acp-driver.helpers.js';
 import { ProfileError, TurnInProgressError } from '../errors.js';
 import {
-   type LoopRig as Rig, act, agentSays, allOnAlpha as ALL_ON_ALPHA, cardIds, createCx,
+   type LoopRig as Rig, act, agentSays, allOnAlpha as ALL_ON_ALPHA, cardIds, completeFile, createCx,
    createResolverStub, eventsOf, flush, handoffFile, handoffTurn as writes, holdRelease, loopRig,
    loopRoutes as ROUTES, newSessionArgs, nextLine as next, openChat as open, overRealCore,
    plannerToEnforcer as scriptPlannerToEnforcer, readReport, resolved, scriptChain,
@@ -105,12 +105,15 @@ describe('the automated changeover process: steps', () => {
    it('the file decides the profile, not the typed text', async () => {
       const rig = makeRig();
       const { alpha, beta } = rig.scripted;
+      alpha.script([say('Planner works.')]);
       alpha.script(writes(rig, 'Enforcer'));
       beta.script([say('Reviewed.')]);
+      const sessionId = await open(rig);
+      await send(rig, sessionId, 'as Planner go');
 
-      await send(rig, await open(rig), '@handoff to=Planner');
+      await send(rig, sessionId, '@handoff to=Planner');
 
-      expect(rig.commands).toEqual(['@handoff to=Planner', '@start']);
+      expect(rig.commands).toEqual(['as Planner go', '@handoff to=Planner', '@start']);
       expect(beta.seen[0].options.model).toBe('m2');
    });
 
@@ -149,7 +152,7 @@ describe('the automated changeover process: steps', () => {
       const { alpha, beta } = rig.scripted;
       alpha.script(suggests(rig, 'Planner', 'Enforcer'));
       alpha.script([
-         act(() => rig.writeHandoff('Enforcer')),
+         act(() => { rig.writeHandoff('Enforcer'); rig.writeComplete('Planner', 'Enforcer'); }),
          say('Created.\n\n**Next**: Open a new tab and run `@start` (or `@handoff to=Doctor`)'),
       ]);
       beta.script([say('Reviewed.')]);
@@ -377,13 +380,15 @@ describe('the automated changeover process: one activation step for every comman
 
    it('[H] the start is resolved once, from the file, with the canonical name', async () => {
       const rig = makeRig();
+      rig.scripted.alpha.script([say('Planner works.')]);
       rig.scripted.alpha.script(writes(rig, 'dr'));
       rig.scripted.beta.script([say('Diagnosed.')]);
       const sessionId = await open(rig);
+      await send(rig, sessionId, 'as Planner go');
 
       await send(rig, sessionId, '@handoff');
 
-      expect(rig.resolver.calls).toEqual([undefined, 'Doctor']);
+      expect(rig.resolver.calls).toEqual([undefined, 'Planner', 'Doctor']);
       expect(rig.sessionStore.get(sessionId))
          .toMatchObject({ driver: 'beta', model: 'm2', profile: 'Doctor' });
    });
@@ -565,6 +570,7 @@ describe('the automated changeover process: over the real driver core', () => {
          }
          else {
             handoffFile(dirOf(), 'Enforcer');
+            completeFile(dirOf(), 'Planner', 'Enforcer');
             await first.notify('session/update', agentSays('Handoff written.', 'agent-sess-1'));
          }
          return { stopReason: 'end_turn' };

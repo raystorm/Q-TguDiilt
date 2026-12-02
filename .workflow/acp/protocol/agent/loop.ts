@@ -9,8 +9,8 @@ import type { StopReason } from '@agentclientprotocol/sdk';
 import { UpdateSink } from '../update-sink.js';
 import { parseCompletionBlock } from '../completion-block.js';
 import { checkHandoff } from '../handoff-check.js';
-import { StatusCheck, StatusCommand, checkStatus } from '../status-check.js';
-import { LoopState, LoopStop, changeoverLine, paragraph, stopLine } from './loop-stops.js';
+import { StatusCheck, StatusCommand, StatusOutcome, checkStatus } from '../status-check.js';
+import { LoopState, LoopStop, StopDetail, changeoverLine, paragraph, stopLine } from './loop-stops.js';
 import {
    HANDOFF_PATH, MESSAGE_PATH, ProfileNames, STATUS_DIR, detectHandoff, detectSend,
 } from '../workflow-command.js';
@@ -32,7 +32,8 @@ export function createLoop(
    /**
     * The automated changeover process. Runs the user's command, then, after every turn that ended
     * normally, the step the workflow calls for. The last command was a handoff, typed or sent: the
-    * handoff file is checked and `@start` runs in a fresh session. The last command was a send,
+    * handoff file is checked, the sending profile's status file must say it completed the handoff,
+    * and `@start` runs in a fresh session. The last command was a send,
     * typed or sent: the message file is checked and `@receive` runs in a fresh session; from the
     * main thread the running session is parked, which opens a side trip, and inside the trip the
     * sender's session is released. Otherwise the completion block of the turn's text names the next
@@ -65,19 +66,21 @@ export function createLoop(
       };
 
       /** Ends the loop: shows the line for `reason`, if it has one. */
-      const stop = async (reason: LoopStop, stopReason: StopReason, word?: string) => {
+      const stop = async (
+         reason: LoopStop, stopReason: StopReason, word?: string, detail?: StopDetail,
+      ) => {
          state.stop = reason;
          state.word = word;
-         const line = stopLine(reason, word, state.moved);
+         const line = stopLine(reason, word, state.moved, detail);
          if (undefined !== line) { await sink.send(textUpdate(paragraph(line))); }
          return { stopReason };
       };
 
       /**
-       * Reads the status file of the running profile for `check` and logs the outcome. The prose only
-       * triggers the read; the file decides. A session with no profile has no file to match.
+       * Reads the status file of the running profile for `check`, logs the outcome and returns it. The
+       * prose only triggers the read; the file decides. A session with no profile has no file to match.
        */
-      const confirms = (check: StatusCommand, expected: string): boolean => {
+      const readStatus = (check: StatusCommand, expected: string): StatusOutcome => {
          const status: StatusCheck = undefined === record.profile
             ? { outcome: 'missing' }
             : checkStatus({
@@ -91,8 +94,11 @@ export function createLoop(
             sessionId, ...(undefined === record.profile ? {} : { profile: record.profile }),
             check, outcome: status.outcome,
          });
-         return 'confirmed' === status.outcome;
+         return status.outcome;
       };
+
+      const confirms = (check: StatusCommand, expected: string): boolean =>
+         'confirmed' === readStatus(check, expected);
 
       for (;;) {
          const turn = await runTurn({ sessionId, record, driver, command, signal, sink, cx });
@@ -112,18 +118,23 @@ export function createLoop(
             const checked = checkHandoff({ file, startedAt, names: profileNames, expected: sentTo });
             if (!checked.ok) {
                return undefined === checked.word
-                  ? stop('handoff_not_written', 'end_turn')
+                  ? stop('handoff_not_written', 'end_turn', undefined, { target: sentTo })
                   : stop('unknown_profile', 'end_turn', checked.word);
             }
-            // Before firing @start, verify that the sending profile's status is `complete`.
-            // `ready` means the handoff was verified but post-handoff work (logging, suspend, etc) is still pending.
-            // Only `complete` means all work is done and @start can proceed.
+            // Before firing @start, the sending profile's status file must say `complete` for this
+            // handoff: the profile's word that every step is done. A chat with no profile has no file.
             const from = record.profile;
-            if (!confirms('end', from)) {
-               return stop('handoff_not_complete', 'end_turn');
+            if (undefined === from) {
+               return stop('no_profile', 'end_turn', undefined, { target: checked.target });
+            }
+            const outcome = readStatus('start', checked.target);
+            if ('confirmed' !== outcome) {
+               return stop(
+                  'handoff_not_complete', 'end_turn', undefined, { from, target: checked.target, outcome },
+               );
             }
             if (!await applyActivation(record, '@start', { fresh: true })) {
-               return stop('handoff_not_written', 'end_turn');
+               return stop('handoff_not_written', 'end_turn', undefined, { target: checked.target });
             }
             if (signal.aborted) { return stop('cancelled', 'cancelled'); }
             driver  = governedDriver(sessionId, record);

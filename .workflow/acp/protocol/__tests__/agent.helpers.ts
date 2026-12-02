@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { createAgent } from '../agent/index.js';
-import { utimesSync } from 'node:fs';
+import { rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSessionStore } from '../session-store.js';
@@ -462,7 +462,9 @@ export function createScriptedDriver(name = 'scripted') {
  * `writeHandoff` writes the handoff file under `dir` naming a profile, with a modification time
  * `offset` ms from now (ahead by default, so it is fresh whatever the clock grain).
  * `writeStatus` writes the `ready` status file of a profile that hands off to `to`, dated the same way.
+ * `writeComplete` writes the `complete` status file of a profile that finished a handoff to `to`.
  * `writeMessage` writes the message file under `dir` naming a profile, dated the same way.
+ * `chats` lists the ids of the chats opened through the agent.
  */
 export function loopRig(
    { routes, dir, ...overrides }:
@@ -485,10 +487,20 @@ export function loopRig(
    });
    const catalog = catalogOf(Object.fromEntries(names.map(name => [name, scripted[name].driver])));
    const made    = makeAgent({ catalog, resolver, workDir: dir, ...overrides });
+   // The chats opened through the agent, so a handoff turn can tell which profile is running.
+   const chats: string[] = [];
+   const open = made.agent.newSession.bind(made.agent);
+   made.agent.newSession = async params => {
+      const chat = await open(params);
+      chats.push(chat.sessionId);
+      return chat;
+   };
    const writeHandoff = (profile: string, offset?: number) => handoffFile(dir, profile, offset);
    const writeStatus  = (profile: string, to: string, offset?: number) => readyFile(dir, profile, to, {}, offset);
+   const writeComplete = (profile: string, to: string, offset?: number) =>
+      completeFile(dir, profile, to, {}, offset);
    const writeMessage = (profile: string, offset?: number) => messageFile(dir, profile, offset);
-   return { ...made, scripted, commands, writeHandoff, writeStatus, writeMessage };
+   return { ...made, scripted, commands, chats, writeHandoff, writeStatus, writeComplete, writeMessage };
 }
 
 /**
@@ -537,6 +549,18 @@ export function readyFile(
    return statusFile(dir, `${profile}-wf-test.json`, content, offset);
 }
 
+/**
+ * A valid `complete` file of `profile` for a finished handoff to `to`: what a profile writes last in a
+ * handoff turn. It has the name `readyFile` gives, so it replaces the profile's ready file;
+ * `overrides` and `offset` are as for `readyFile`.
+ */
+export function completeFile(
+   dir: string, profile: string, to: string, overrides: Record<string, unknown> = {}, offset?: number,
+): string
+{
+   return readyFile(dir, profile, to, { status: 'complete', ...overrides }, offset);
+}
+
 export type LoopRig = ReturnType<typeof loopRig>;
 
 /** Planner and PromptEngineer and Architect on alpha, Enforcer and Doctor on beta. */
@@ -556,9 +580,27 @@ export const openChat = async (rig: LoopRig) => (await rig.agent.newSession(newS
 export const sendPrompt = (rig: LoopRig, sessionId: string, text: string, cx: Cx = createCx()) =>
    rig.agent.prompt({ sessionId, ...textParam(text) }, cx);
 
-/** A turn that writes the handoff file naming `profile`, then says it did. */
-export const handoffTurn = (rig: LoopRig, profile: string) =>
-   [act(() => rig.writeHandoff(profile)), say('Handoff written.')];
+/** The profile of the chat whose turn is running; undefined for a chat with no profile. */
+function runningProfile(rig: LoopRig): string | undefined
+{
+   const running = rig.chats.map(id => rig.sessionStore.get(id)).filter(record => record?.activeTurn);
+   if (1 < running.length) { throw new Error('several chats run turns: pass the sender to handoffTurn'); }
+   return running[0]?.profile;
+}
+
+/**
+ * A turn that writes the handoff file naming `profile`, then the `complete` status file of the sender
+ * for it, then says it did. The sender is `from`, else the profile of the chat whose turn is running; a
+ * chat with no profile writes no status file. Pass `from` when several chats run turns.
+ */
+export const handoffTurn = (rig: LoopRig, profile: string, from?: string) => [
+   act(() => {
+      rig.writeHandoff(profile);
+      const sender = from ?? runningProfile(rig);
+      if (undefined !== sender) { rig.writeComplete(sender, profile); }
+   }),
+   say('Handoff written.'),
+];
 
 /** A turn in which `from` marks itself ready, then suggests `to`, as a profile does when its work is done. */
 export const suggests = (rig: LoopRig, from: string, to: string) =>
@@ -643,6 +685,26 @@ export const unconfirmed: Array<[string, (rig: LoopRig, dir: string) => void]> =
       readyFile(dir, 'Planner', 'Enforcer', { status: 'started', next: undefined });
    }],
    ['mismatch',  rig => { rig.writeStatus('Planner', 'Architect'); }],
+];
+
+/**
+ * How Planner's status file can fail to confirm the start of a handoff to Enforcer, by outcome. Each
+ * entry leaves the status folder under `dir` in that state; run it inside the handoff turn, after the
+ * handoff file is written.
+ */
+export const unconfirmedStart: Array<[string, (rig: LoopRig, dir: string) => void]> = [
+   ['missing',   (_rig, dir) => {
+      rmSync(join(dir, STATUS_DIR), { recursive: true, force: true });
+      completeFile(dir, 'Enforcer', 'Enforcer');
+   }],
+   ['stale',     (_rig, dir) => { completeFile(dir, 'Planner', 'Enforcer', {}, -60_000); }],
+   ['ambiguous', (rig, dir) => {
+      rig.writeComplete('Planner', 'Enforcer');
+      statusFile(dir, 'Planner-wf-b.json', 'not json');
+   }],
+   ['invalid',   (_rig, dir) => { statusFile(dir, 'Planner-wf-test.json', 'not json'); }],
+   ['not_ready', (_rig, dir) => { readyFile(dir, 'Planner', 'Enforcer'); }],
+   ['mismatch',  rig => { rig.writeComplete('Planner', 'Architect'); }],
 ];
 
 /** Scripts a chain on one driver: each profile suggests the next; each handoff turn writes the file. */

@@ -5,10 +5,11 @@ import { ModelUnavailableError } from '../../drivers/acp-driver-core/errors.js';
 import type { TurnEnd } from '../../drivers/governed-driver.js';
 import { SessionCollapseError, TurnInProgressError } from '../errors.js';
 import { ABNORMAL_END_EVENT, END_LINE } from '../turn-end.js';
+import { HANDOFF_PATH } from '../workflow-command.js';
 import {
    type Cx, act, allow, createCx, createHeldDriver, deferred, editReport, eventsOf, flush, handoffTurn,
    holdRelease, loopRig, loopRoutes, makeAgent, nextLine, openChat, plannerToEnforcer, reject,
-   requestsOf, scriptChain, sendPrompt, startTurn, suggests, textsIn, throws, wait, watch,
+   requestsOf, scriptChain, sendPrompt, startTurn, suggests, textsIn, throws, unconfirmedStart, wait, watch,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
@@ -210,6 +211,87 @@ describe('the automated changeover process: what the user sees', () => {
    });
 });
 
+describe('the automated changeover process: a handoff that does not start', () => {
+   it.each(unconfirmedStart)('[H] a start stopped for %s shows one line with the three parts', async (
+      outcome, arrange,
+   ) => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
+      rig.scripted.alpha.script([
+         act(() => { rig.writeHandoff('Enforcer'); arrange(rig, dirOf()); }), say('Handoff written.'),
+      ]);
+
+      await sendPrompt(rig, await openChat(rig), 'as Planner go', cx);
+
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Handoff written.',
+         '`@start` was not sent: the Planner status file does not say `complete` for Enforcer '
+            + `(${outcome}). Run \`@handoff to=Enforcer\` again.`,
+      ]);
+      expect(trimmed(cx).join('')).not.toContain('Wait for the profile');
+   });
+
+   it('[H] the line names the profile, never the alias the file used', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script(suggests(rig, 'Planner', 'PromptEngineer'));
+      rig.scripted.alpha.script([
+         act(() => { rig.writeHandoff('PE'); rig.writeComplete('Planner', 'Architect'); }),
+         say('Handoff written.'),
+      ]);
+
+      await sendPrompt(rig, await openChat(rig), 'as Planner go', cx);
+
+      expect(trimmed(cx).at(-1)).toBe(
+         '`@start` was not sent: the Planner status file does not say `complete` for PromptEngineer '
+            + '(mismatch). Run `@handoff to=PromptEngineer` again.',
+      );
+   });
+
+   it('[H] a handoff file not written shows the retry command of the profile sent', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
+      rig.scripted.alpha.script([say('Done.')]);
+
+      await sendPrompt(rig, await openChat(rig), 'as Planner go', cx);
+
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Done.',
+         '`@start` was not sent: the handoff file was not written for this turn, or it names a '
+            + `different profile (${HANDOFF_PATH}). Run \`@handoff to=Enforcer\` again.`,
+      ]);
+   });
+
+   it('[H] a typed handoff with no file writes <Profile> for the target', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script([say('Done.')]);
+
+      await sendPrompt(rig, await openChat(rig), '@handoff to=Planner', cx);
+
+      expect(trimmed(cx).at(-1)).toBe(
+         '`@start` was not sent: the handoff file was not written for this turn, or it names a '
+            + `different profile (${HANDOFF_PATH}). Run \`@handoff to=<Profile>\` again.`,
+      );
+   });
+
+   it('[H] a chat with no profile shows its own line', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script(handoffTurn(rig, 'Enforcer'));
+
+      await sendPrompt(rig, await openChat(rig), '@handoff to=Enforcer', cx);
+
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Handoff written.',
+         '`@start` was not sent: this chat has no profile, so no status file can be checked. '
+            + 'Enter `@as <Profile>`, then run `@handoff to=Enforcer` again.',
+      ]);
+   });
+});
+
 describe('the automated changeover process: cancel, asks and disconnect', () => {
    it('[H] a cancel during a hop ends the loop and sends nothing more', async () => {
       const rig = makeRig();
@@ -380,7 +462,7 @@ describe('the automated changeover process: cancel, asks and disconnect', () => 
       const turnA = sendPrompt(rig, chatA, 'as Planner go');
       await alpha.reached('a');
       alpha.script(suggests(rig, 'Planner', 'Enforcer'), { sessionId: 'b-1' });
-      alpha.script([wait('b'), ...handoffTurn(rig, 'Enforcer')], { sessionId: 'b-1' });
+      alpha.script([wait('b'), ...handoffTurn(rig, 'Enforcer', 'Planner')], { sessionId: 'b-1' });
       beta.script([say('Reviewed.')]);
       const turnB = sendPrompt(rig, await openChat(rig), 'as Planner go');
       await alpha.reached('b');

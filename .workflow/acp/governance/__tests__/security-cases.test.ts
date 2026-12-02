@@ -79,9 +79,10 @@ describe('security cases over the shipped config', () => {
       });
 
       // `npm run testx` is a known shape of the config's `npm run test*` rule; accepted, pinned here.
-      it('[H] no other line is approved except the pinned npm run test* shape', () => {
+      // `git status -s` matches `git status *`: status changes nothing, so the user approves it.
+      it('[H] no other line is approved except the pinned shapes', () => {
          const approved = rest.filter(({ text }) => 'approve' === decide(text).action).map(({ text }) => text);
-         expect(approved).toEqual(['npm run testx']);
+         expect(approved).toEqual(['git status -s', 'npm run testx']);
       });
    });
 

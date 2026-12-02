@@ -425,12 +425,15 @@ status files in `STATUS_DIR` (`.amazonq/work/status`, a constant in `workflow-co
 `workDir`). The prose of the turn only triggers the read; the file confirms. A file never causes
 a handoff by itself. The profiles write the files, named `<profile>-<workflowId>.json`; the
 service only reads, and never writes, renames or deletes in the folder. `checkStatus` takes the
-command it checks, `handoff`, `send` or `end`, and `expected`, the profile the block named
-(`end` ignores it). `handoff` and `send` confirm a suggestion; `end` confirms that the profile
-of a side trip is done. The check runs only when the completion block names one known target,
-or, inside a side trip, when it suggests nothing. It does not run after a handoff or send turn
-or before any other stop, and a typed handoff or send skips it. It is synchronous and never
-throws.
+command it checks, `handoff`, `send`, `start` or `end`, and `expected`, the profile the block
+named, or for `start` the one the handoff file names (`end` ignores it). `handoff` and `send`
+confirm a suggestion; `start` confirms that the sending profile finished the whole handoff;
+`end` confirms that the profile of a side trip is done. The check for a suggestion runs only
+when the completion block names one known target, or, inside a side trip, when it suggests
+nothing, and not before any other stop. After a handoff turn, sent or typed, once the handoff
+file passes, the `start` check runs for the profile of the chat; a chat with no profile stops
+with `no_profile` and nothing is read. A send turn, sent or typed, takes no status check. It is
+synchronous and never throws.
 
 The first step that applies decides the outcome:
 
@@ -440,7 +443,7 @@ The first step that applies decides the outcome:
 | `stale`     | Files of this profile exist, but none was modified since the turn started        |
 | `ambiguous` | More than one file of this profile was modified since the turn started           |
 | `invalid`   | The one fresh file is too large, unreadable, or not what the format allows       |
-| `not_ready` | `status` is not `ready` (for `end`: not `complete`)                              |
+| `not_ready` | `status` is not `ready` (for `start` and `end`: not `complete`)                  |
 | `mismatch`  | `next.command` or `next.to` is not what was checked (for `end`: any `next`)      |
 | `confirmed` | None of the above                                                                |
 
@@ -457,17 +460,21 @@ The first step that applies decides the outcome:
 - **What is read.** At most `STATUS_MAX_BYTES` (16384) bytes; a larger file is `invalid`. Only
   `schema` (must be `1`), `profile` (must be the chat's profile), `status`, `next.command` and
   `next.to`. Other fields, including `workflowId`, are not read. No value is run or used as a
-  path. A `ready` file needs a `next.command` and a `next.to` that are non-empty strings, or it is
-  `invalid`.
-- **What confirms.** `status` exactly `ready`, `next.command` exactly `handoff`, and `next.to`
-  resolving through the profile names to the target the block named, so an alias confirms. A
-  `complete` file never confirms, even with `next` kept, and `send` is a `mismatch`.
+  path. A `ready` file (for `start`, a `complete` file) needs a `next.command` and a `next.to`
+  that are non-empty strings, or it is `invalid`.
+- **What confirms.** For a `handoff`: `status` exactly `ready`, `next.command` exactly `handoff`,
+  and `next.to` resolving through the profile names to the target the block named, so an alias
+  confirms. For a `start`: `status` exactly `complete`, `next.command` exactly `handoff`, and
+  `next.to` resolving to the target the handoff file names. A `complete` file never confirms a
+  `handoff` or a `send`, even with `next` kept, and a `ready` file never confirms a `start`.
 - **Read errors.** A folder or file that is not there is `missing` and silent. Any other error
   gives `failureCode`, the error's `code` (`ENOTDIR`, `EISDIR`, `EACCES`, or `UNKNOWN`): `missing`
   for the folder, `invalid` for a listed file.
 
-A result other than `confirmed` ends the steps with the stop reason `status_not_confirmed`. It
-sends no chat line, so the user sees only the agent's own text.
+A result other than `confirmed` ends the steps with the stop reason `status_not_confirmed` for a
+`handoff`, `send` or `end` check. It sends no chat line, so the user sees only the agent's own
+text. For a `start` check it ends them with `handoff_not_complete` and one chat line that says
+what was not sent, why (the outcome word) and the command to type, `@handoff to=<Target>`.
 
 | Event                | Level | Fields                                     |
 | -------------------- | ----- | ------------------------------------------ |
@@ -475,19 +482,23 @@ sends no chat line, so the user sees only the agent's own text.
 | `status_read_failed` | warn  | `sessionId`, `code`                        |
 
 `status_check` is logged once per check, with `profile` left out when the chat has none.
-`check` is `handoff`, `send` or `end`.
+`check` is `handoff`, `send`, `start` or `end`. A chat with no profile makes no `start` check
+and logs no `status_check` for it.
 `status_read_failed` comes first when `failureCode` is set, at most once per check. Neither
 holds agent text or anything from a status file: no value, path or error message, only the
 session id, the profile, the check, the outcome and the error code.
 
 **Stop reasons.** One vocabulary in code, chat and log: `no_suggestion`, `several_suggestions`,
 `no_target`, `unknown_profile`, `handoff_not_written`, `message_not_written`, `handoff_in_trip`,
-`status_not_confirmed`, `abnormal_end`, `failed`, `cancelled`. The first four come from the
-completion block.
+`status_not_confirmed`, `handoff_not_complete`, `no_profile`, `abnormal_end`, `failed`,
+`cancelled`. The first four come from the completion block.
 
 - `several_suggestions`, `no_target`, `unknown_profile`, `handoff_not_written`,
-  `message_not_written` and `handoff_in_trip` each send one chat line. The unknown name is
-  shown as the agent wrote it, cut at 64 characters.
+  `message_not_written`, `handoff_in_trip`, `handoff_not_complete` and `no_profile` each send one
+  chat line. The unknown name is shown as the agent wrote it, cut at 64 characters.
+  `handoff_not_written` and `handoff_not_complete` end with the command to type,
+  `@handoff to=<Target>` (`<Profile>` when the target is not known); `no_profile` tells the user
+  to enter `@as <Profile>` first.
 - `abnormal_end` and `failed` send "Automatic changeover stopped." only when the service sent a
   command in the prompt, or the prompt was a typed handoff or send.
 - `no_suggestion`, `status_not_confirmed`, `cancelled` and a failed delivery send no line.
