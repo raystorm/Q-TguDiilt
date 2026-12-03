@@ -5,11 +5,12 @@ import { ModelUnavailableError } from '../../drivers/acp-driver-core/errors.js';
 import type { TurnEnd } from '../../drivers/governed-driver.js';
 import { SessionCollapseError, TurnInProgressError } from '../errors.js';
 import { ABNORMAL_END_EVENT, END_LINE } from '../turn-end.js';
-import { HANDOFF_PATH } from '../workflow-command.js';
+import { HANDOFF_PATH, MESSAGE_PATH } from '../workflow-command.js';
 import {
-   type Cx, act, allow, createCx, createHeldDriver, deferred, editReport, eventsOf, flush, handoffTurn,
-   holdRelease, loopRig, loopRoutes, makeAgent, nextLine, openChat, plannerToEnforcer, reject,
-   requestsOf, scriptChain, sendPrompt, startTurn, suggests, textsIn, throws, unconfirmedStart, wait, watch,
+   type Cx, type LoopRig, type Way, act, allow, createCx, createHeldDriver, deferred, editReport, eventsOf,
+   flush, handoffTurn, holdRelease, loopRig, loopRoutes, makeAgent, nextLine, openChat, plannerToEnforcer,
+   reject, requestsOf, runSend, scriptChain, sendPrompt, startTurn, stopsOf, suggests, textsIn, throws,
+   unconfirmedStart, wait, watch,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
@@ -100,7 +101,7 @@ describe('the automated changeover process: what the user sees', () => {
       expect(unknown[0]).toContain('"Nobody"');
    });
 
-   it('[H] a send with no status file stops with no chat line', async () => {
+   it('[H] a send with no status file stops with one line naming the send', async () => {
       const rig = makeRig();
       const cx  = createCx();
       rig.scripted.alpha.script([say('Done.\n\n**Next**: Run `@send Doctor`')]);
@@ -110,7 +111,10 @@ describe('the automated changeover process: what the user sees', () => {
 
       expect(response).toEqual({ stopReason: 'end_turn' });
       expect(rig.commands).toEqual(['as Planner go']);
-      expect(trimmed(cx).slice(1)).toEqual([]);
+      expect(trimmed(cx).slice(1)).toEqual([
+         '`@send to=Doctor` was not sent: the Planner status file does not say `ready` for it '
+            + '(missing). Type `@send to=Doctor` to go on.',
+      ]);
       const stops = eventsOf(rig.logger, 'loop_stopped').map(entry => entry.data.reason);
       expect(stops).toEqual(['status_not_confirmed']);
    });
@@ -547,5 +551,66 @@ describe('the automated changeover process: failures and abnormal ends', () => {
 
       expect(response).toEqual({ stopReason: 'end_turn' });
       expect(rig.commands).toHaveLength(sent);
+   });
+});
+
+describe('the automated changeover process: the lines that name a command', () => {
+   it('[H] a suggested handoff the status does not confirm names the canonical profiles', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script([say('Done.\n\n**Next**: Run `@handoff to=dr`')]);
+
+      await sendPrompt(rig, await openChat(rig), 'as PE go', cx);
+
+      expect(trimmed(cx).at(-1)).toBe(
+         '`@handoff to=Doctor` was not sent: the PromptEngineer status file does not say `ready` for it '
+            + '(missing). Type `@handoff to=Doctor` to go on.',
+      );
+   });
+
+   it('[H] a chat with no profile writes <Profile> where the sender is named', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script([say('Done.\n\n**Next**: Run `@send to=Doctor`')]);
+      const sessionId = await openChat(rig);
+
+      await sendPrompt(rig, sessionId, 'go', cx);
+
+      expect(eventsOf(rig.logger, 'status_check').map(entry => entry.data))
+         .toEqual([{ sessionId, check: 'send', outcome: 'missing' }]);
+      expect(eventsOf(rig.logger, 'loop_stopped').map(entry => entry.data.reason))
+         .toEqual(['status_not_confirmed']);
+      expect(trimmed(cx).at(-1)).toBe(
+         '`@send to=Doctor` was not sent: the <Profile> status file does not say `ready` for it '
+            + '(missing). Type `@send to=Doctor` to go on.',
+      );
+      expect(trimmed(cx).join('')).not.toContain('undefined');
+   });
+
+   // the way it comes, how the send turn leaves the message file
+   const MESSAGE_WRONG: Array<[Way, string, (rig: LoopRig) => void]> = [
+      ['sent',  'nothing written', () => {}],
+      ['sent',  'an old message', rig => { rig.writeMessage('Doctor', -60_000); }],
+      ['sent',  'a message for another profile', rig => { rig.writeMessage('PromptEngineer'); }],
+      ['typed', 'nothing written', () => {}],
+      ['typed', 'an old message', rig => { rig.writeMessage('Doctor', -60_000); }],
+   ];
+
+   it.each(MESSAGE_WRONG)('[H] a %s send with %s shows one line with the three parts', async (
+      way, _label, arrange,
+   ) => {
+      const rig    = makeRig();
+      const cx     = createCx();
+      const target = 'sent' === way ? 'Doctor' : '<Profile>';
+
+      await runSend(rig, way, [act(() => arrange(rig)), say('Message written.')], cx);
+
+      expect(rig.commands).toEqual(['as Enforcer go', '@send to=Doctor']);
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'message_not_written' }]);
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Message written.',
+         '`@receive` was not sent: the message file was not written for this turn, or it names a '
+            + `different profile (${MESSAGE_PATH}). Run \`@send to=${target}\` again.`,
+      ]);
    });
 });

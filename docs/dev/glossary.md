@@ -488,7 +488,8 @@ Service Log
 Records what the service did: connection lifecycle, sessions, stops, start-up
 and configuration events, and errors by kind. It can hold text from the
 service itself; it never holds text from a Provider or an agent, or the
-user's content. The shared writer redacts free text in it.
+user's content, except the redacted excerpt in `changeover_reply` (see Changeover Gate). The
+shared writer redacts free text in it.
 
 Diagnostic Log
 : The failure log, `.workflow/work/acp-diagnostic.log`.  
@@ -571,9 +572,27 @@ check that ran is logged as `check`: `handoff`, `send`, `start` or `end` (see En
 The Completion Block prompts the read; the file confirms. The result is one of seven outcomes,
 decided in this order: `missing`, `stale`, `ambiguous`, `invalid`, `not_ready`, `mismatch`,
 `confirmed`. Only `confirmed` goes on; any other ends the steps with the stop reason
-`status_not_confirmed`, no chat line and a `status_check` log entry (for `start`: the stop
+`status_not_confirmed`, one chat line and a `status_check` log entry (for `start`: the stop
 reason `handoff_not_complete` and one chat line). Fresh means modified at or after the start of
 the turn. The check only reads. A typed handoff takes the `start` check; a typed send takes none.
+
+Changeover Gate
+: The checks the Protocol Layer makes after a handoff turn before it sends `@start`, and after
+a send turn before it sends `@receive`.  
+After a handoff turn, in this order, the first failure deciding: no Refused Call in the turn;
+the handoff file written for the target; the chat has a profile; the Status Check `start`
+confirms. After a send turn: no Refused Call, then the message file. The Protocol Layer never
+reads `workflow.log`: the profile's clean-up, log line and auto-suspend update are attested only
+by its `complete` Status File. A stop shows one chat line: what was not sent, why, and the
+command to type.
+
+Refused Call
+: A Tool Call of a handoff turn or send turn that was not approved: `denied` by a rule,
+`rejected` or `cancelled` by the user, `errored`, or `turn_ended` (reported after its turn had
+returned).  
+Kept for the turn as a title and an outcome. The service makes the title from the call's kind
+and its first path or command, never from the agent's title. A Refused Call in an earlier turn
+does not count. It stops the handoff with `call_refused`.
 
 Profile Hop
 : One change of profile made by Changeover Steps.  

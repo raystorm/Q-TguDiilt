@@ -272,8 +272,9 @@ It misses, on purpose or by design: short secrets with no marker word,
 secrets in a form not listed, secrets the agent splits over several lines
 (other than key blocks), and secrets written after a plain space with no
 digit. The service log never holds the agent's output or error text; that
-goes only in the diagnostic log. This redaction is for text that reaches the
-user and the diagnostic log, and the shared writer redacts free text again
+goes only in the diagnostic log. The one exception is the `changeover_reply` entry of the
+changeover step, a redacted 300-character excerpt of a reply. This redaction is for text that
+reaches the user and the diagnostic log, and the shared writer redacts free text again
 in both logs.
 
 ## The real connect

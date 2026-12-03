@@ -56,7 +56,11 @@ describe('the end of a side trip', () => {
       expect(rig.commands).toEqual(TO_RECEIVE);
       expect(dataOf(rig, 'status_check').at(-1)).toEqual({ sessionId, profile: 'Doctor', check: 'end', outcome });
       expect(dataOf(rig, 'loop_stopped')).toMatchObject([{ reason: 'status_not_confirmed' }]);
-      expect(trimmed(cx).at(-1)).toBe(CLOSE_TEXT);
+      expect(trimmed(cx).at(-2)).toBe(CLOSE_TEXT);
+      expect(trimmed(cx).at(-1)).toBe(
+         'The side trip did not end: the Doctor status file does not say `complete` '
+            + `(${outcome}). Ask Doctor to finish.`,
+      );
       expectOpen(rig, sessionId);
    });
 

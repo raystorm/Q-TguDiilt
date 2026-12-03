@@ -1,25 +1,36 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { end, say } from '../../drivers/__tests__/fake-governed-driver.js';
+import { end, gate, say } from '../../drivers/__tests__/fake-governed-driver.js';
 import { useTempDir, writeFile } from '../../drivers/__tests__/catalog-fixtures.js';
+import type { GovernanceRule } from '../../governance/types.js';
+import { returnPrompt } from '../agent/side-trip.js';
 import { HANDOFF_PATH, STATUS_DIR } from '../workflow-command.js';
 import { checkStatus } from '../status-check.js';
 import {
-   type Cx, type LogEntry, type LoopRig, act, createCx, eventsOf, handoffTurn as writes, loopRig,
-   loopRoutes as ROUTES, nextLine as next, openChat as open, readyFile, sendPrompt as send, suggests,
-   textsIn, unconfirmed, unconfirmedStart, wait,
+   type Cx, type LogEntry, type LoopRig, type ScriptStep, type Way, WAYS, act, asks, closesTrip, createCx,
+   editReport, eventsOf, handoffTurn as writes, hopsOf, loopRig, loopRoutes as ROUTES, nextLine as next,
+   openChat as open, readyFile, runHandoff, runSend, scriptSideTrip, sendPrompt as send, sendTurn,
+   startHandoff, stopsOf, suggests, textsIn, unconfirmed, unconfirmedStart, wait,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
 
 const makeRig = () => loopRig({ routes: ROUTES, dir: dirOf() });
 
+const DENY_EDITS: GovernanceRule[] = [{ kind: 'edit', action: 'deny' }];
+
+/** A chat whose governance denies every edit. */
+const denying = () => loopRig({ routes: ROUTES, dir: dirOf(), rules: DENY_EDITS });
+
 /** The data of every log entry of one event, in order. */
 const dataOf = (rig: LoopRig, event: string) => eventsOf(rig.logger, event).map(entry => entry.data);
 
 /** What the client was sent as text, one entry per update, without the padding. */
 const trimmed = (cx: Cx) => textsIn(cx).map(text => text.trim());
+
+/** The start checks the prompts made. */
+const startChecks = (rig: LoopRig) => dataOf(rig, 'status_check').filter(data => 'start' === data.check);
 
 describe('the handoff fixtures', () => {
    const folder = () => join(dirOf(), STATUS_DIR);
@@ -352,6 +363,244 @@ describe('the automated changeover process: the start check', () => {
    });
 });
 
+describe('the automated changeover process: the order of the checks', () => {
+   // the way it comes, how the turn leaves the handoff file
+   const FILE_WRONG: Array<[Way, string, (rig: LoopRig) => void]> = [
+      ['sent',  'nothing written', () => {}],
+      ['sent',  'a file older than the turn', rig => { rig.writeHandoff('Enforcer', -60_000); }],
+      ['sent',  'a file for another profile', rig => { rig.writeHandoff('Architect'); }],
+      ['typed', 'nothing written', () => {}],
+      ['typed', 'a file older than the turn', rig => { rig.writeHandoff('Enforcer', -60_000); }],
+   ];
+
+   it.each(FILE_WRONG)('[H] a %s handoff with %s stops on the file, though the status is not complete', async (
+      way, _label, arrange,
+   ) => {
+      const rig = makeRig();
+      const turn = [act(() => { arrange(rig); rig.writeStatus('Planner', 'Enforcer'); }), say('Done.')];
+
+      await runHandoff(rig, way, turn);
+
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'handoff_not_written' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it('[H] a typed handoff whose file names an unknown profile stops, with no start check', async () => {
+      const rig = makeRig();
+      const turn = [
+         act(() => { rig.writeHandoff('Nobody'); rig.writeComplete('Planner', 'Enforcer'); }),
+         say('Done.'),
+      ];
+
+      await runHandoff(rig, 'typed', turn);
+
+      expect(stopsOf(rig, 'typed')).toMatchObject([{ reason: 'unknown_profile', word: 'Nobody' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it.each(WAYS)('[H] a %s handoff turn cancelled after it wrote everything makes no start check', async way => {
+      const rig = makeRig();
+      const started = await startHandoff(rig, way, [...writes(rig, 'Enforcer'), wait('w')]);
+      await rig.scripted.alpha.reached('w');
+
+      await rig.agent.cancel({ sessionId: started.sessionId });
+      await started.turn;
+
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'cancelled' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it.each(WAYS)('[H] a %s handoff turn whose text cannot be delivered makes no start check', async way => {
+      const rig = makeRig();
+      const cx  = createCx();
+      cx.failNotify('sent' === way ? 2 : 0);
+
+      await runHandoff(rig, way, writes(rig, 'Enforcer'), cx);
+
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'failed' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it('[H] a typed handoff turn that ends with a refusal makes no start check', async () => {
+      const rig = makeRig();
+
+      await runHandoff(rig, 'typed', [...writes(rig, 'Enforcer'), end('refused')]);
+
+      expect(stopsOf(rig, 'typed')).toMatchObject([{ reason: 'abnormal_end' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it('[H] a typed handoff inside a side trip stops without a start check', async () => {
+      const rig = makeRig();
+      const writesFile = [act(() => rig.writeHandoff('PromptEngineer')), say('Handoff written.')];
+      scriptSideTrip(rig, [asks(rig), writesFile]);
+      const sessionId = await open(rig);
+      await send(rig, sessionId, 'as Enforcer go');
+
+      await send(rig, sessionId, '@handoff to=PromptEngineer');
+
+      expect(dataOf(rig, 'loop_stopped').at(-1)).toMatchObject({ reason: 'handoff_in_trip' });
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   it.each(WAYS)('[H] a %s send takes no start check: the receive goes out', async way => {
+      const rig = makeRig();
+      const later = () => {
+         rig.scripted.beta.script(closesTrip(rig, 'Doctor', 'Enforcer'), { sessionId: 'doc-1' });
+         rig.scripted.beta.script([say('Resumed.')], { sessionId: 'enf-1' });
+      };
+
+      await runSend(rig, way, sendTurn(rig, 'Enforcer', 'Doctor'), createCx(), later);
+
+      expect(rig.commands).toEqual(['as Enforcer go', '@send to=Doctor', '@receive', returnPrompt('Doctor')]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   // how the first typed handoff turn goes wrong
+   const FIRST_TRIES: Array<[string, (rig: LoopRig) => ScriptStep[]]> = [
+      ['no handoff file', () => [say('Done.')]],
+      ['a waiting status file', rig => [
+         act(() => {
+            rig.writeHandoff('Enforcer');
+            readyFile(rig.workDir, 'Planner', 'Enforcer', { status: 'waiting', next: undefined });
+         }),
+         say('Done.'),
+      ]],
+      ['an old status file', rig => [
+         act(() => { rig.writeHandoff('Enforcer'); rig.writeStatus('Planner', 'Enforcer', -60_000); }),
+         say('Done.'),
+      ]],
+      ['no status file', rig => [act(() => { rig.writeHandoff('Enforcer'); }), say('Done.')]],
+      ['a call that was not approved', rig => [gate(editReport), ...writes(rig, 'Enforcer')]],
+   ];
+
+   it.each(FIRST_TRIES)('[H] after a stop for %s, the handoff typed again starts once its turn is correct', async (
+      _label, first,
+   ) => {
+      const rig = denying();
+      const { alpha, beta } = rig.scripted;
+      alpha.script([say('Planner works.')]);
+      alpha.script(first(rig));
+      alpha.script(writes(rig, 'Enforcer'));
+      beta.script([say('Reviewed.')]);
+      const sessionId = await open(rig);
+      await send(rig, sessionId, 'as Planner go');
+      await send(rig, sessionId, '@handoff to=Enforcer');
+      expect(rig.commands).toEqual(['as Planner go', '@handoff to=Enforcer']);
+
+      await send(rig, sessionId, '@handoff to=Enforcer');
+
+      expect(rig.commands.slice(2)).toEqual(['@handoff to=Enforcer', '@start']);
+   });
+});
+
+describe.each(WAYS)('the failure path of a %s handoff', way => {
+   // how the turn leaves Planner's status, and the outcome the start check gives
+   const LEFT: Array<[string, (rig: LoopRig) => void, string]> = [
+      ['a fresh waiting file', rig => {
+         readyFile(rig.workDir, 'Planner', 'Enforcer', { status: 'waiting', next: undefined });
+      }, 'not_ready'],
+      ['only the ready file from before the turn', rig => {
+         rig.writeStatus('Planner', 'Enforcer', -60_000);
+      }, 'stale'],
+      ['no status folder', rig => {
+         rmSync(join(rig.workDir, STATUS_DIR), { recursive: true, force: true });
+      }, 'missing'],
+      ['no file of the sender', rig => {
+         rmSync(join(rig.workDir, STATUS_DIR), { recursive: true, force: true });
+         rig.writeComplete('Enforcer', 'Enforcer');
+      }, 'missing'],
+   ];
+
+   const notStarted = (outcome: string) =>
+      '`@start` was not sent: the Planner status file does not say `complete` for Enforcer '
+      + `(${outcome}). Run \`@handoff to=Enforcer\` again.`;
+
+   /** A handoff turn that writes the handoff file, leaves the status as `arrange` says, then says `said`. */
+   const turnLeaving = (
+      rig: LoopRig, arrange: (made: LoopRig) => void, said: ScriptStep[] = [say('Handoff written.')],
+   ): ScriptStep[] => [act(() => { rig.writeHandoff('Enforcer'); arrange(rig); }), ...said];
+
+   it.each(LEFT)('[H] %s: the start is not sent, with one stop and one line', async (
+      _label, arrange, outcome,
+   ) => {
+      const rig = makeRig();
+      const cx  = createCx();
+
+      const { sessionId, response } = await runHandoff(rig, way, turnLeaving(rig, arrange), cx);
+
+      expect(response).toEqual({ stopReason: 'end_turn' });
+      expect(rig.commands).toEqual(['as Planner go', '@handoff to=Enforcer']);
+      expect(rig.scripted.beta.seen).toHaveLength(0);
+      expect(dataOf(rig, 'status_check').at(-1))
+         .toEqual({ sessionId, profile: 'Planner', check: 'start', outcome });
+      expect(stopsOf(rig, way))
+         .toEqual([{ sessionId, reason: 'handoff_not_complete', profileHop: hopsOf(way) }]);
+      expect(trimmed(cx).slice(-2)).toEqual(['Handoff written.', notStarted(outcome)]);
+   });
+
+   it.each(LEFT)('[H] a call that was not approved outranks %s', async (_label, arrange) => {
+      const rig = denying();
+
+      await runHandoff(rig, way, [gate(editReport), ...turnLeaving(rig, arrange)]);
+
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'call_refused' }]);
+      expect(startChecks(rig)).toEqual([]);
+   });
+
+   // what the handoff turn says besides the files
+   const SAYINGS: Array<[string, ScriptStep[]]> = [
+      ['a failure line', [say('Could not write the status. Run `@handoff to=Enforcer` to try again.')]],
+      ['nothing', []],
+      ['a next line', [say(`Created.\n\n${next('Enforcer')}`)]],
+   ];
+
+   describe.each(SAYINGS)('when the profile says %s', (_said, steps) => {
+      it.each(LEFT.slice(0, 2))('[H] with %s, the stop and the line are the same', async (
+         _label, arrange, outcome,
+      ) => {
+         const rig = makeRig();
+         const cx  = createCx();
+
+         const { sessionId } = await runHandoff(rig, way, turnLeaving(rig, arrange, steps), cx);
+
+         expect(rig.commands).toEqual(['as Planner go', '@handoff to=Enforcer']);
+         expect(stopsOf(rig, way))
+            .toEqual([{ sessionId, reason: 'handoff_not_complete', profileHop: hopsOf(way) }]);
+         expect(trimmed(cx).at(-1)).toBe(notStarted(outcome));
+      });
+   });
+
+   // how the workflow log is left, and whether it is as the test left it
+   const LOG_TEXT = '{"type":"event","eventType":"profile_activated"}\n';
+   const LOGS: Array<[string, (file: string) => void, (file: string) => boolean]> = [
+      ['no log', () => {}, file => !existsSync(file)],
+      ['a log with no handoff line',
+         file => { writeFile(file, LOG_TEXT); },
+         file => LOG_TEXT === readFileSync(file, 'utf8')],
+      ['a folder in its place',
+         file => { mkdirSync(file, { recursive: true }); },
+         file => statSync(file).isDirectory()],
+   ];
+
+   it.each(LOGS)('[H] with %s, the start goes out and the service leaves the log as it is', async (
+      _label, arrange, untouched,
+   ) => {
+      const rig  = makeRig();
+      const cx   = createCx();
+      const file = join(rig.workDir, '.amazonq', 'workflow.log');
+      arrange(file);
+
+      await runHandoff(rig, way, writes(rig, 'Enforcer'), cx);
+
+      expect(rig.commands).toEqual(['as Planner go', '@handoff to=Enforcer', '@start']);
+      expect(stopsOf(rig, way)).toMatchObject([{ reason: 'no_suggestion' }]);
+      expect(untouched(file)).toBe(true);
+      expect(JSON.stringify(rig.logger.entries) + textsIn(cx).join(''))
+         .not.toMatch(/workflow[. ]log/i);
+   });
+});
+
 describe('the automated changeover process: the status file confirms completion', () => {
    it('continues only with a fresh ready file, hop after hop', async () => {
       const rig = makeRig();
@@ -398,14 +647,20 @@ describe('the automated changeover process: the status file confirms completion'
       expect(dataOf(rig, 'status_check')).toEqual([{ sessionId, profile: 'Planner', check: 'handoff', outcome }]);
    });
 
-   it.each(unconfirmed)('a stop for %s shows no chat line', async (_outcome, arrange) => {
+   it.each(unconfirmed)('a stop for %s shows the suggestion, then one line naming the command', async (
+      outcome, arrange,
+   ) => {
       const rig = makeRig();
       const cx  = createCx();
       rig.scripted.alpha.script([act(() => arrange(rig, dirOf())), say(next('Enforcer'))]);
 
       await send(rig, await open(rig), 'as Planner go', cx);
 
-      expect(trimmed(cx)).toEqual([next('Enforcer')]);
+      expect(trimmed(cx)).toEqual([
+         next('Enforcer'),
+         '`@handoff to=Enforcer` was not sent: the Planner status file does not say `ready` for it '
+            + `(${outcome}). Type \`@handoff to=Enforcer\` to go on.`,
+      ]);
    });
 
    it('a stop on a later hop shows only the lines of the hops that ran', async () => {
@@ -421,6 +676,8 @@ describe('the automated changeover process: the status file confirms completion'
       expect(trimmed(cx)).toEqual([
          next('Enforcer'), 'Changeover: sending `@handoff to=Enforcer`', 'Handoff written.',
          'Changeover: sending `@start`', next('Architect'),
+         '`@handoff to=Architect` was not sent: the Enforcer status file does not say `ready` for it '
+            + '(stale). Type `@handoff to=Architect` to go on.',
       ]);
       expect(dataOf(rig, 'status_check').map(data => data.outcome))
          .toEqual(['confirmed', 'confirmed', 'stale']);

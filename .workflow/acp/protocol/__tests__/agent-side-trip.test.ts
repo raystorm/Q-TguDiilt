@@ -164,7 +164,9 @@ const UNCONFIRMED_SEND: Array<[string, string, (dir: string) => void]> = [
 ];
 
 describe('a send is followed only when the status file confirms it', () => {
-   it.each(UNCONFIRMED_SEND)('[H] %s gives %s: no send, no chat line', async (_label, outcome, arrange) => {
+   it.each(UNCONFIRMED_SEND)('[H] %s gives %s: no send, one line naming it', async (
+      _label, outcome, arrange,
+   ) => {
       const rig = makeRig();
       const cx  = createCx();
       rig.scripted.beta.script([act(() => arrange(dirOf())), say(sendLine('Doctor'))]);
@@ -174,7 +176,11 @@ describe('a send is followed only when the status file confirms it', () => {
 
       expect(response).toEqual({ stopReason: 'end_turn' });
       expect(rig.commands).toEqual(['as Enforcer go']);
-      expect(trimmed(cx)).toHaveLength(1);
+      expect(trimmed(cx)).toEqual([
+         sendLine('Doctor'),
+         '`@send to=Doctor` was not sent: the Enforcer status file does not say `ready` for it '
+            + `(${outcome}). Type \`@send to=Doctor\` to go on.`,
+      ]);
       expect(dataOf(rig, 'status_check')).toEqual([{ sessionId, profile: 'Enforcer', check: 'send', outcome }]);
       expect(dataOf(rig, 'loop_stopped')).toMatchObject([{ reason: 'status_not_confirmed' }]);
       expect(rig.sessionStore.get(sessionId)?.parked).toBeUndefined();

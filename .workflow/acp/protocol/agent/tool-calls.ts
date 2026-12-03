@@ -12,6 +12,7 @@ import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { AskCard, Cards, Outcome, ownCard } from '../cards.js';
 import type { UpdateSink, UpdateSlot } from '../update-sink.js';
 import type { ClientContext } from './index.js';
+import { Refused, RefusedOutcome, titleOf } from './refused.js';
 
 export const SESSION_UPDATE = 'session/update';
 const REQUEST_PERMISSION = 'session/request_permission';
@@ -21,6 +22,10 @@ export type AskAnswer = 'allow' | 'reject' | 'cancelled' | 'invalid';
 
 /** What governance decided, and the outcome the call's card shows. */
 interface Decided { decision: ToolCallDecision; outcome: Outcome }
+
+/** The outcomes that mean the call was not approved. */
+const isRefused = (outcome: Outcome): outcome is Exclude<RefusedOutcome, 'turn_ended'> =>
+   'denied' === outcome || 'rejected' === outcome || 'cancelled' === outcome || 'errored' === outcome;
 
 /** Shown with the details when governance could not evaluate a report. */
 const GOVERNANCE_UNAVAILABLE_NOTE = 'governance could not evaluate this action';
@@ -184,7 +189,8 @@ export function createToolCalls({ governance, logger }: { governance: Governance
     * Takes the call's place in the sink's order at once, so agent updates that arrive while
     * governance and the user decide leave after the ask detail and its request. A call whose
     * card was never sent announces it first. When the call is decided its card gets the
-    * outcome. A call that needs no ask releases the place as it returns.
+    * outcome. A call that needs no ask releases the place as it returns. A call that was not approved
+    * joins the turn's `refused` list, for the gate of the changeover.
     */
    async function handleToolCall(
       sessionId: string,
@@ -193,6 +199,7 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       signal: AbortSignal,
       sink: UpdateSink,
       cards: Cards,
+      refused: Refused[],
    ): Promise<ToolCallDecision> {
       const slot = sink.reserve();
       try {
@@ -204,6 +211,7 @@ export function createToolCalls({ governance, logger }: { governance: Governance
          const { decision, outcome } = await decideToolCall(
             sessionId, report, cx, signal, slot, cards,
          );
+         if (isRefused(outcome)) { refused.push({ title: titleOf(report), outcome }); }
          // Updates that arrived while the call was decided are already queued; the outcome follows.
          slot.release();
          if (undefined !== id) { void sink.send(cards.outcome(id, outcome)); }
@@ -212,8 +220,14 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       finally { slot.release(); }
    }
 
-   /** The answer to a tool call a driver reports after its turn ended: deny, logged, never evaluated. */
-   function denyAfterTurn(sessionId: string): Promise<ToolCallDecision> {
+   /**
+    * The answer to a tool call a driver reports after its turn ended: deny, logged, never evaluated. The
+    * call joins the turn's `refused` list, which the gate reads once the turn's text is delivered.
+    */
+   function denyAfterTurn(
+      sessionId: string, report: ToolCallReport, refused: Refused[],
+   ): Promise<ToolCallDecision> {
+      refused.push({ title: titleOf(report), outcome: 'turn_ended' });
       logger.info('governance_outcome', {
          sessionId, callId: ++callSeq, action: 'deny', answeredBy: 'failure', reason: 'turn_ended',
       });

@@ -19,6 +19,7 @@ import type { DispatchResult, DispatchSubstitution } from '../../modelResolver/t
 import { makeDriver } from '../../drivers/acp-driver-core/__tests__/acp-driver.helpers.js';
 import { SESSION } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
 import type { UnsafeSetting } from '../../drivers/acp-driver-core/types.js';
+import type { GovernanceRule } from '../../governance/types.js';
 import { HANDOFF_PATH, MESSAGE_PATH, STATUS_DIR, parseProfileNames } from '../workflow-command.js';
 import { writeFile } from '../../drivers/__tests__/catalog-fixtures.js';
 import { PROFILE_FIXTURE } from './profile-fixtures.js';
@@ -863,3 +864,78 @@ export function overRealCore(
       ...service, downstream, downstreams: core.agents, done: () => core.driver.close(),
    };
 }
+
+/** How a changeover reaches the loop: the agent suggests it (`sent`), or the user types it (`typed`). */
+export type Way = 'sent' | 'typed';
+export const WAYS: Way[] = ['sent', 'typed'];
+
+/** The profile changes a prompt has counted when it stops just after its handoff or send command. */
+export const hopsOf = (way: Way) => 'sent' === way ? 1 : 0;
+
+/**
+ * The `loop_stopped` data of the prompt that holds the changeover turn: the only prompt of a sent
+ * changeover, the second prompt of a typed one.
+ */
+export const stopsOf = (rig: LoopRig, way: Way) =>
+   eventsOf(rig.logger, 'loop_stopped').map(entry => entry.data).slice('sent' === way ? 0 : 1);
+
+/**
+ * Starts a handoff from Planner to Enforcer in a chat that opens as Planner: Planner suggests it
+ * (`sent`), or the user types it (`typed`). The handoff turn plays `turn` and its prompt uses `cx`.
+ * The `turn` of the result is that prompt, not awaited.
+ */
+export async function startHandoff(rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx())
+{
+   const work = 'sent' === way ? suggests(rig, 'Planner', 'Enforcer') : [say('Planner works.')];
+   rig.scripted.alpha.script(work);
+   rig.scripted.alpha.script(turn);
+   const sessionId = await openChat(rig);
+   if ('typed' === way) { await sendPrompt(rig, sessionId, 'as Planner go'); }
+   const prompt = 'sent' === way ? 'as Planner go' : '@handoff to=Enforcer';
+   return { sessionId, turn: sendPrompt(rig, sessionId, prompt, cx) };
+}
+
+/** `startHandoff`, awaited: the chat and the response of the prompt that holds the handoff turn. */
+export async function runHandoff(rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx())
+{
+   const started = await startHandoff(rig, way, turn, cx);
+   return { sessionId: started.sessionId, response: await started.turn };
+}
+
+/**
+ * Starts a send from Enforcer to Doctor in a chat that opens as Enforcer, as `startHandoff` does for a
+ * handoff. Both run on `beta`, so `later` queues the turns that come after the send turn.
+ */
+export async function startSend(
+   rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx(), later: () => void = () => undefined,
+)
+{
+   const work = 'sent' === way ? suggestsSend(rig, 'Enforcer', 'Doctor') : [say('Enforcer works.')];
+   rig.scripted.beta.script(work, { sessionId: 'enf-1' });
+   rig.scripted.beta.script(turn, { sessionId: 'enf-1' });
+   later();
+   const sessionId = await openChat(rig);
+   if ('typed' === way) { await sendPrompt(rig, sessionId, 'as Enforcer go'); }
+   const prompt = 'sent' === way ? 'as Enforcer go' : '@send to=Doctor';
+   return { sessionId, turn: sendPrompt(rig, sessionId, prompt, cx) };
+}
+
+/** `startSend`, awaited: the chat and the response of the prompt that holds the send turn. */
+export async function runSend(
+   rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx(), later: () => void = () => undefined,
+)
+{
+   const started = await startSend(rig, way, turn, cx, later);
+   return { sessionId: started.sessionId, response: await started.turn };
+}
+
+/**
+ * How a call is refused, by the outcome the service gives it: the rules the engine runs on and the
+ * client that answers the ask. A call reported late (`turn_ended`) is made by the test itself.
+ */
+export const refusals: Array<[string, { rules: GovernanceRule[]; client: () => Cx }]> = [
+   ['denied',    { rules: [{ kind: 'edit', action: 'deny' }], client: () => createCx() }],
+   ['rejected',  { rules: [], client: () => createCx({ permission: reject }) }],
+   ['cancelled', { rules: [], client: () => createCx({ permission: { outcome: 'cancelled' } }) }],
+   ['errored',   { rules: [], client: () => createCx({ respond: () => undefined }) }],
+];

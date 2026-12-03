@@ -5,12 +5,15 @@
 import { Driver } from '../../drivers/governed-driver.js';
 import { join } from 'node:path';
 import { Logger } from '../../shared/logger.js';
+import { redact } from '../../shared/redact.js';
 import type { StopReason } from '@agentclientprotocol/sdk';
 import { UpdateSink } from '../update-sink.js';
 import { parseCompletionBlock } from '../completion-block.js';
 import { checkHandoff } from '../handoff-check.js';
 import { StatusCheck, StatusCommand, StatusOutcome, checkStatus } from '../status-check.js';
-import { LoopState, LoopStop, StopDetail, changeoverLine, paragraph, stopLine } from './loop-stops.js';
+import {
+   EXCERPT_CHARS, LoopState, LoopStop, REPLY_STOPS, StopDetail, changeoverLine, paragraph, stopLine,
+} from './loop-stops.js';
 import {
    HANDOFF_PATH, MESSAGE_PATH, ProfileNames, STATUS_DIR, detectHandoff, detectSend,
 } from '../workflow-command.js';
@@ -20,6 +23,7 @@ import type { Activation } from './activation.js';
 import { SideTrip, backLine, returnPrompt, sideTripLine } from './side-trip.js';
 import { textUpdate } from './turn.js';
 import type { TurnRunner } from './turn.js';
+import type { Refused } from './refused.js';
 
 /** What the boundary needs to run the automated changeover process of a prompt. */
 export function createLoop(
@@ -31,10 +35,11 @@ export function createLoop(
 ) {
    /**
     * The automated changeover process. Runs the user's command, then, after every turn that ended
-    * normally, the step the workflow calls for. The last command was a handoff, typed or sent: the
-    * handoff file is checked, the sending profile's status file must say it completed the handoff,
-    * and `@start` runs in a fresh session. The last command was a send,
-    * typed or sent: the message file is checked and `@receive` runs in a fresh session; from the
+    * normally, the step the workflow calls for. The last command was a handoff, typed or sent: no call
+    * of its turn may have been refused, the handoff file is checked, the sending profile's status file
+    * must say it completed the handoff, and `@start` runs in a fresh session. The last command was a
+    * send, typed or sent: no call of its turn may have been refused, the message file is checked and
+    * `@receive` runs in a fresh session; from the
     * main thread the running session is parked, which opens a side trip, and inside the trip the
     * sender's session is released. Otherwise the completion block of the turn's text names the next
     * step: when the profile's status file confirms it, `@handoff to=<profile>` or `@send
@@ -42,7 +47,10 @@ export function createLoop(
     * A turn in it that suggests nothing ends it when the profile's status file says it is complete:
     * the running session is released, the parked one is restored and sent the return prompt. A
     * prompt that holds both a handoff and a send stops. A cancel, an abnormal end or a failed
-    * delivery stops the loop too. The signal is read after every wait. The trip is open while the
+    * delivery stops the loop too. A stop where the agent claimed a step the files do not show logs the
+    * first 300 characters of that turn's text, redacted. A suggested command, or the end of a side trip,
+    * that the status file does not confirm shows one line that says why. The signal is read after
+    * every wait. The trip is open while the
     * record's parked slot is set; the loop keeps no other state. Returns the ACP stop reason of the
     * last turn that ran, or `cancelled`.
     */
@@ -65,22 +73,40 @@ export function createLoop(
          counts: boolean; label?: string;
       };
 
-      /** Ends the loop: shows the line for `reason`, if it has one. */
+      // What the agent said in the last turn that ran, for the diagnostic of a stop.
+      let said = '';
+
+      /**
+       * Ends the loop. For the stops of `REPLY_STOPS` it first logs what the agent said in the turn it
+       * checked (redacted whole, then cut), then shows the line for `reason`, if it has one.
+       */
       const stop = async (
          reason: LoopStop, stopReason: StopReason, word?: string, detail?: StopDetail,
       ) => {
          state.stop = reason;
          state.word = word;
+         if (REPLY_STOPS.has(reason)) {
+            logger.info('changeover_reply', {
+               sessionId, reason, excerpt: redact(said).slice(0, EXCERPT_CHARS),
+            });
+         }
          const line = stopLine(reason, word, state.moved, detail);
          if (undefined !== line) { await sink.send(textUpdate(paragraph(line))); }
          return { stopReason };
       };
 
+      /** Stops for the first call of the turn that was not approved, and says how many others there were. */
+      const refusedStop = (kind: 'handoff' | 'send', refused: Refused[]) => stop(
+         'call_refused', 'end_turn', undefined,
+         { turn: kind, target: sentTo, refused: { ...refused[0], more: refused.length - 1 } },
+      );
+
       /**
        * Reads the status file of the running profile for `check`, logs the outcome and returns it. The
        * prose only triggers the read; the file decides. A session with no profile has no file to match.
+       * `expected` is the profile the file must name; the end check names none.
        */
-      const readStatus = (check: StatusCommand, expected: string): StatusOutcome => {
+      const readStatus = (check: StatusCommand, expected = ''): StatusOutcome => {
          const status: StatusCheck = undefined === record.profile
             ? { outcome: 'missing' }
             : checkStatus({
@@ -97,11 +123,9 @@ export function createLoop(
          return status.outcome;
       };
 
-      const confirms = (check: StatusCommand, expected: string): boolean =>
-         'confirmed' === readStatus(check, expected);
-
       for (;;) {
          const turn = await runTurn({ sessionId, record, driver, command, signal, sink, cx });
+         said = turn.text;
          if ('cancelled' === turn.stopReason) { return stop('cancelled', 'cancelled'); }
          if ('end_turn' !== turn.stopReason) { return stop('abnormal_end', turn.stopReason); }
          await sink.flush();
@@ -114,6 +138,7 @@ export function createLoop(
          if (trip && 'handoff' === after) { return stop('handoff_in_trip', 'end_turn'); }
 
          if ('handoff' === after) {
+            if (0 < turn.refused.length) { return refusedStop('handoff', turn.refused); }
             const file    = join(workDir, HANDOFF_PATH);
             const checked = checkHandoff({ file, startedAt, names: profileNames, expected: sentTo });
             if (!checked.ok) {
@@ -145,18 +170,19 @@ export function createLoop(
             sentTo  = undefined;
          }
          else if ('send' === after) {
+            if (0 < turn.refused.length) { return refusedStop('send', turn.refused); }
             const file    = join(workDir, MESSAGE_PATH);
             const checked = checkHandoff({ file, startedAt, names: profileNames, expected: sentTo });
             if (!checked.ok) {
                return undefined === checked.word
-                  ? stop('message_not_written', 'end_turn')
+                  ? stop('message_not_written', 'end_turn', undefined, { target: sentTo })
                   : stop('unknown_profile', 'end_turn', checked.word);
             }
             const from = record.profile;
             // From the main thread the running session is parked; inside the trip it is released.
             const options = trip ? { fresh: true } : { fresh: true, park: true };
             if (!await applyActivation(record, '@receive', options)) {
-               return stop('message_not_written', 'end_turn');
+               return stop('message_not_written', 'end_turn', undefined, { target: sentTo });
             }
             if (signal.aborted) { return stop('cancelled', 'cancelled'); }
             driver  = governedDriver(sessionId, record);
@@ -177,8 +203,11 @@ export function createLoop(
             if ('continue' === block.kind && trip) { return stop('handoff_in_trip', 'end_turn'); }
 
             if ('stop' === block.kind) {
-               if (!confirms('end', record.profile ?? '')) { return stop('status_not_confirmed', 'end_turn'); }
-               const last = record.profile as string;
+               const last    = record.profile;
+               const outcome = readStatus('end');
+               if ('confirmed' !== outcome || undefined === last) {
+                  return stop('status_not_confirmed', 'end_turn', undefined, { from: last, outcome });
+               }
                await sideTrip.end(record);
                driver  = governedDriver(sessionId, record);
                sent    = {
@@ -188,16 +217,30 @@ export function createLoop(
                command = returnPrompt(last);
             }
             else if ('send' === block.kind) {
-               if (!confirms('send', block.target)) { return stop('status_not_confirmed', 'end_turn'); }
+               const suggested = `@send to=${block.target}`;
+               const outcome   = readStatus('send', block.target);
+               if ('confirmed' !== outcome) {
+                  return stop(
+                     'status_not_confirmed', 'end_turn', undefined,
+                     { from: record.profile, outcome, command: suggested },
+                  );
+               }
                sent    = { trigger: 'send', from: record.profile, to: block.target, counts: true };
-               command = `@send to=${block.target}`;
+               command = suggested;
                after   = 'send';
                sentTo  = block.target;
             }
             else {
-               if (!confirms('handoff', block.target)) { return stop('status_not_confirmed', 'end_turn'); }
+               const suggested = `@handoff to=${block.target}`;
+               const outcome   = readStatus('handoff', block.target);
+               if ('confirmed' !== outcome) {
+                  return stop(
+                     'status_not_confirmed', 'end_turn', undefined,
+                     { from: record.profile, outcome, command: suggested },
+                  );
+               }
                sent    = { trigger: 'handoff', from: record.profile, to: block.target, counts: true };
-               command = `@handoff to=${block.target}`;
+               command = suggested;
                after   = 'handoff';
                sentTo  = block.target;
             }

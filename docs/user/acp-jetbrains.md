@@ -162,8 +162,9 @@ service goes on, and you see these lines in the chat:
 - **A side trip moves only by a send.** A handoff inside one, suggested or typed, stops the
   service with a line. Type `@send to=<Profile>` to move the trip.
 - **You can type the send yourself.** A prompt that holds `@send` or `/send` as a whole word
-  counts, like a typed handoff: the service checks the message file and sends `@receive`, and
-  does not look at the status file. A prompt that holds both a handoff and a send stops.
+  counts, like a typed handoff: the service checks that no call was refused and that the
+  message file was written, sends `@receive`, and does not look at the status file. A prompt
+  that holds both a handoff and a send stops.
 - **Stop ends the turn only.** The side trip stays open, and your next prompt goes to the profile
   that was running.
 - **Closing the chat ends everything**, including the kept session.
@@ -213,22 +214,49 @@ where noted. You then type the next command.
 - **The profile is not known:** `"<word>" is not a known profile.` followed by the same
   "Enter the command you want" line. The word is shown as the agent wrote it, cut at 64
   characters.
-- **The handoff file was not written:** "The handoff file was not written for this turn, or
-  it names a different profile (.amazonq/work/current/HANDOFF.md)."
-- **The message file was not written:** "The message file was not written for this turn, or it
-  names a different profile (.amazonq/work/current/MESSAGE.md)."
+- **A call in the handoff turn was not approved:** "`@start` was not sent: a call in the
+  handoff turn was not approved: `<title>` (`<outcome>`). Run `@handoff to=<Target>` again."
+  The service does not start the next profile after a handoff turn in which you rejected or
+  cancelled a request, a rule denied a call, a request failed, or a call arrived after its turn
+  had ended. The title is the call's kind and its first file or its command. The outcome is
+  `denied` (a rule), `rejected`, `cancelled`, `errored` or `turn_ended`. If several calls were
+  not approved, the line names the first and adds "and N more". A call that was not approved
+  earlier, in the work before the handoff, does not count. With the shipped rules every write
+  to the engine's own files is a request (see `acp-governance.md`), so a handoff turn asks
+  several times. Answer Allow to each, or the service does not send `@start`. Before
+  `@receive` the same check gives "`@receive` was not sent: a call in the send turn was not
+  approved: ... Run `@send to=<Target>` again."
+- **The handoff file was not written:** "`@start` was not sent: the handoff file was not
+  written for this turn, or it names a different profile (.amazonq/work/current/HANDOFF.md).
+  Run `@handoff to=<Target>` again."
+- **The message file was not written:** "`@receive` was not sent: the message file was not
+  written for this turn, or it names a different profile (.amazonq/work/current/MESSAGE.md).
+  Run `@send to=<Target>` again."
+- **The chat has no profile:** "`@start` was not sent: this chat has no profile, so no status
+  file can be checked. Enter `@as <Profile>`, then run `@handoff to=<Target>` again."
+- **The profile did not finish the handoff:** "`@start` was not sent: the <Profile> status file
+  does not say `complete` for <Target> (<outcome>). Run `@handoff to=<Target>` again." The
+  profile writes `complete` last, after the handoff file, the clean-up, the log line and the
+  auto-suspend update. If one of those steps failed or was refused, the profile writes
+  `waiting` and says so, or writes nothing. Both give this line.
 - **A handoff inside a side trip:** "A side trip moves only by a send. Enter the command you
   want, for example `@send to=<Profile>`."
-- **The profile did not mark itself ready, or did not finish a side trip:** no line. You see
-  only the agent's own text. A profile in a side trip that suggests nothing must have its status
-  file say `complete`, or the trip stays open. The
-  `status_check` entry in `.workflow/work/acp.log` has an `outcome` that says why:
+- **A suggested step the status file does not confirm:** "`@handoff to=<Target>` was not sent:
+  the <Profile> status file does not say `ready` for it (<outcome>). Type
+  `@handoff to=<Target>` to go on." In a side trip the command is `@send to=<Target>`.
+- **A side trip did not end:** "The side trip did not end: the <Profile> status file does not
+  say `complete` (<outcome>). Ask <Profile> to finish." A profile in a side trip that suggests
+  nothing must have its status file say `complete`, or the trip stays open.
+
+  The `outcome` in these lines, and in the `status_check` entry in `.workflow/work/acp.log`,
+  says why:
   - `missing`: the profile wrote no status file, or the chat has no profile.
   - `stale`: the profile's status file was not written during this turn.
   - `ambiguous`: more than one status file of the profile was written during this turn.
   - `invalid`: the status file cannot be read or does not follow the format.
   - `not_ready`: the status file says the profile is still working or waiting, for example
-    for your answer to a question.
+    for your answer to a question. After a handoff, `waiting` means a step failed or was
+    refused, and `ready` is not enough: the file must say `complete`.
   - `mismatch`: the status file hands off to another profile, or by another command. At the end
     of a side trip, a file that names any next step.
 
@@ -298,7 +326,11 @@ version-controlled.
   `turn_cancelled`) and errors with context. It can hold text from the
   service itself, such as start-up and configuration messages. It never
   holds text from an agent or a provider, or your prompts, replies, titles,
-  diffs or tool input. In a workflow it also records `changeover_sent` (each command the
+  diffs or tool input, with one exception: `changeover_reply`. When the service did not
+  send `@start` or `@receive`, or did not follow a suggested step, it records the first 300
+  characters of what the agent said in the turn it checked, with secrets removed before the
+  text is cut. The removal works by pattern and is not a guarantee, so read the entry before
+  you share the log. In a workflow it also records `changeover_sent` (each command the
   service sent), `loop_stopped` (why the service stopped), `status_check` (each status check,
   its kind and outcome) and `status_read_failed` (a status folder or file that could not be read,
   with the error code), with no agent text and nothing from a status file.

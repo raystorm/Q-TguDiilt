@@ -12,6 +12,7 @@ import { UpdateSink } from '../update-sink.js';
 import { SessionRecord } from '../session-store.js';
 import type { ClientContext } from './index.js';
 import type { ToolCalls } from './tool-calls.js';
+import type { Refused } from './refused.js';
 
 /** An `agent_message_chunk` update carrying `text`. */
 export const textUpdate = (text: string) => ({
@@ -41,16 +42,18 @@ export function createTurnRunner(
    /**
     * One turn: the notice, one `execute`, and the text the driver did not stream. Everything
     * it sends goes through the prompt's sink. Returns the ACP stop reason and the agent's text
-    * of the turn, in order (not the notice, not the end line). Once the driver has returned or
-    * thrown, what it still reports through this turn's callbacks is ignored.
+    * of the turn, in order (not the notice, not the end line), and the calls that were not approved.
+    * Once the driver has returned or thrown, what it still reports through this turn's callbacks is
+    * ignored, except a tool call: that is denied and still joins `refused`, which is never copied.
     */
    async function runTurn(turn: {
       sessionId: string; record: SessionRecord; driver: Driver; command: string;
       signal: AbortSignal; sink: UpdateSink; cx: ClientContext;
-   }): Promise<{ stopReason: StopReason; text: string }> {
+   }): Promise<{ stopReason: StopReason; text: string; refused: Refused[] }> {
       const { sessionId, record, driver, command, signal, sink, cx } = turn;
       // Card state lives for this turn only.
       const cards = createCards(++turnSeq);
+      const refused: Refused[] = [];
       // Until a turn of this session ends normally, its turns lead with the notice.
       if (undefined !== record.notice) { void sink.send(textUpdate(record.notice)); }
 
@@ -61,8 +64,8 @@ export function createTurnRunner(
          signal,
          model:      record.model,
          onToolCall: report => live
-            ? handleToolCall(sessionId, report, cx, signal, sink, cards)
-            : denyAfterTurn(sessionId),
+            ? handleToolCall(sessionId, report, cx, signal, sink, cards, refused)
+            : denyAfterTurn(sessionId, report, refused),
          onUpdate:   update => {
             if (!live) { return; }
             if ('text' !== update.type) { void sink.send(cards.render(update)); return; }
@@ -86,7 +89,7 @@ export function createTurnRunner(
          logger.info('turn_cancelled', {
             sessionId, failureKind: boundaryErrorKind(err) ?? 'internal',
          });
-         return { stopReason: 'cancelled' as const, text: said };
+         return { stopReason: 'cancelled' as const, text: said, refused };
       }
       finally { live = false; }
 
@@ -100,7 +103,7 @@ export function createTurnRunner(
          if ('' !== result.sessionId) { linkDriverSession(record, sessionId, result.sessionId); }
          sendUnstreamed(result.text);
          logger.info('turn_cancelled', { sessionId });
-         return { stopReason: 'cancelled' as const, text };
+         return { stopReason: 'cancelled' as const, text, refused };
       }
 
       linkDriverSession(record, sessionId, result.sessionId);
@@ -108,10 +111,10 @@ export function createTurnRunner(
       // The line follows the turn's text. An abnormal end is not a normal end: the notice stays.
       if (undefined !== abnormal) {
          void sink.send(textUpdate(END_LINE[abnormal]));
-         return { stopReason: END_STOP_REASON[abnormal], text };
+         return { stopReason: END_STOP_REASON[abnormal], text, refused };
       }
       record.notice = undefined;
-      return { stopReason: 'end_turn' as const, text };
+      return { stopReason: 'end_turn' as const, text, refused };
    }
 
    return runTurn;

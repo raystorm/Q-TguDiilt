@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { mkdirSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { end, say } from '../../drivers/__tests__/fake-governed-driver.js';
+import { end, gate, say } from '../../drivers/__tests__/fake-governed-driver.js';
 import { useTempDir, writeFile } from '../../drivers/__tests__/catalog-fixtures.js';
 import { STATUS_DIR } from '../workflow-command.js';
 import {
-   type LogEntry, type LoopRig, act, completeFile, createCx, eventsOf, handoffTurn, loopRig, loopRoutes,
-   nextLine, openChat, plannerToEnforcer, readyFile, scriptChain, sendLine, sendPrompt, sendTurn,
-   statusFile, suggests, suggestsSend, textsIn, throws, unconfirmed, unconfirmedStart, wait,
+   type LogEntry, type LoopRig, act, completeFile, createCx, editReport, eventsOf, handoffTurn, loopRig,
+   loopRoutes, nextLine, openChat, plannerToEnforcer, readyFile, reject, scriptChain, sendLine, sendPrompt,
+   sendTurn, statusFile, suggests, suggestsSend, textsIn, throws, unconfirmed, unconfirmedStart, wait,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
@@ -76,6 +76,10 @@ describe('the automated changeover process: logging', () => {
          rig.scripted.alpha.script(suggests(rig, 'Planner', 'Enforcer'));
          rig.scripted.alpha.script([act(() => rig.writeHandoff('Enforcer')), say('Handoff written.')]);
          await sendPrompt(rig, id, 'as Planner go');
+      }],
+      ['call_refused', async (rig, id) => {
+         rig.scripted.alpha.script([gate(editReport), ...handoffTurn(rig, 'Enforcer')]);
+         await sendPrompt(rig, id, '@handoff to=Enforcer', createCx({ permission: reject }));
       }],
       ['no_profile', async (rig, id) => {
          rig.scripted.alpha.script(handoffTurn(rig, 'Enforcer'));

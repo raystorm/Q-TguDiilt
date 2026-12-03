@@ -15,6 +15,7 @@ import { HANDOFF_PATH, MESSAGE_PATH } from '../workflow-command.js';
  * - `unknown_profile`: the profile named, in the text or in the handoff file, is not a known one.
  *
  * From the checks the loop runs:
+ * - `call_refused`: a tool call of the handoff turn or the send turn was not approved. It is checked first.
  * - `handoff_not_written`: the handoff file was not written in the turn, or it names another profile.
  * - `message_not_written`: the message file was not written in the turn, or it names another profile.
  * - `handoff_in_trip`: a handoff came inside a side trip, which moves only by a send.
@@ -29,8 +30,19 @@ import { HANDOFF_PATH, MESSAGE_PATH } from '../workflow-command.js';
  * - `cancelled`: the user cancelled, or the connection closed.
  */
 export type LoopStop =
-   | BlockStopReason | 'handoff_not_written' | 'message_not_written' | 'handoff_in_trip'
+   | BlockStopReason | 'call_refused' | 'handoff_not_written' | 'message_not_written' | 'handoff_in_trip'
    | 'status_not_confirmed' | 'handoff_not_complete' | 'no_profile' | 'abnormal_end' | 'failed' | 'cancelled';
+
+/**
+ * The stops after which the loop logs what the agent said in the turn it checked (`changeover_reply`):
+ * the ones where the agent claimed a changeover step that the files do not show.
+ */
+export const REPLY_STOPS: ReadonlySet<LoopStop> = new Set<LoopStop>([
+   'handoff_not_written', 'handoff_not_complete', 'message_not_written', 'status_not_confirmed',
+]);
+
+/** How many characters of that text the log keeps, after the text is redacted. */
+export const EXCERPT_CHARS = 300;
 
 /**
  * What a prompt and its loop share: whether the service sent a command, whether a send failed,
@@ -48,8 +60,15 @@ export const changeoverLine = (command: string) => paragraph(`Changeover: sendin
 
 const ENTER_COMMAND = 'Enter the command you want, for example `@handoff to=<Profile>`.';
 
-/** What a stop line names: the sending profile, the target of the handoff and the check's outcome word. */
-export interface StopDetail { from?: string; target?: string; outcome?: string }
+/**
+ * What a stop line names: the sending profile, the target of the handoff, the check's outcome word, and,
+ * for a call that was not approved, the first such call, how many others there were, and which turn it was.
+ * `command` is the suggested command a stop names.
+ */
+export interface StopDetail {
+   from?: string; target?: string; outcome?: string; command?: string;
+   refused?: { title: string; outcome: string; more: number }; turn?: 'handoff' | 'send';
+}
 
 /**
  * The chat line that says why the loop stopped, or undefined when the stop has none. The word
@@ -57,7 +76,8 @@ export interface StopDetail { from?: string; target?: string; outcome?: string }
  * abnormal end shows a line only when the service sent a command in this prompt: an ordinary
  * prompt keeps its own end line. A handoff that does not start shows what was not sent, why, and the
  * command to type; `detail` carries the profile names and the outcome, never text read from a file,
- * and an unknown target is written `<Profile>`.
+ * and an unknown target is written `<Profile>`. A send that does not start, a suggested command and the
+ * end of a side trip that the status file does not confirm show the same three parts.
  */
 export function stopLine(
    reason: LoopStop, word: string | undefined, moved: boolean, detail: StopDetail = {},
@@ -75,6 +95,15 @@ export function stopLine(
          const shown = (word ?? '').slice(0, 64).replace(/\r\n|\r|\n/g, ' ');
          return `"${shown}" is not a known profile. ${ENTER_COMMAND}`;
       }
+      case 'call_refused': {
+         const call   = detail.refused ?? { title: 'a call', outcome: 'unknown', more: 0 };
+         const others = 0 === call.more ? '' : ` and ${call.more} more`;
+         const what   = `\`${call.title}\` (\`${call.outcome}\`)${others}`;
+         return 'send' === detail.turn
+            ? `\`@receive\` was not sent: a call in the send turn was not approved: ${what}. `
+               + `Run \`@send to=${target}\` again.`
+            : `\`@start\` was not sent: a call in the handoff turn was not approved: ${what}. ${retry}`;
+      }
       case 'handoff_not_written':
          return '`@start` was not sent: the handoff file was not written for this turn, or it names a '
             + `different profile (${HANDOFF_PATH}). ${retry}`;
@@ -85,8 +114,18 @@ export function stopLine(
          return '`@start` was not sent: this chat has no profile, so no status file can be checked. '
             + `Enter \`@as <Profile>\`, then run \`@handoff to=${target}\` again.`;
       case 'message_not_written':
-         return 'The message file was not written for this turn, or it names a different profile '
-            + `(${MESSAGE_PATH}).`;
+         return '`@receive` was not sent: the message file was not written for this turn, or it names a '
+            + `different profile (${MESSAGE_PATH}). Run \`@send to=${target}\` again.`;
+      case 'status_not_confirmed': {
+         const sender  = detail.from ?? '<Profile>';
+         const outcome = detail.outcome ?? 'unknown';
+         if (undefined === detail.command) {
+            return `The side trip did not end: the ${sender} status file does not say \`complete\` `
+               + `(${outcome}). Ask ${sender} to finish.`;
+         }
+         return `\`${detail.command}\` was not sent: the ${sender} status file does not say \`ready\` `
+            + `for it (${outcome}). Type \`${detail.command}\` to go on.`;
+      }
       case 'handoff_in_trip':
          return 'A side trip moves only by a send. Enter the command you want, '
             + 'for example `@send to=<Profile>`.';
