@@ -43,6 +43,11 @@ Before analyzing workflow patterns, Retrospective MUST check for context collaps
    - If HANDOFF.md mentions profiles that don't appear in log = context collapse
    - If handoff_sent exists but no corresponding workflow_start = context collapse
    - If profile mentioned in context but no log entries = context collapse
+4. **Check for a skipped log step** (the reverse of step 3):
+   - A workflow_start with trigger `handoff` that no earlier handoff_sent from the
+     previous profile to this profile precedes = the profile skipped the log step;
+     report it
+   - A profile started directly by the user (`@as`) has no handoff and is not a finding
 
 **Expected Profile Chain (typical):**
 - Planner → TestDesigner → PromptEngineer → Builder → Enforcer → Documentor

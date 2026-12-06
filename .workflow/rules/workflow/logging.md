@@ -288,6 +288,10 @@ fsWrite({
 
 ### When to Log
 
+- Log each event in the turn it happens, with its own timestamp.
+  Do not hold events for one batch at the end.
+- A user note is logged when it is received.
+
 **Workflow Start:**
 - Profile activated with explicit goal ("As Profile, do X")
 - Profile receives handoff from another profile

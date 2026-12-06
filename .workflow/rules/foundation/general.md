@@ -234,8 +234,14 @@ Before stating, using, or writing any factual information, classify the informat
 - Follow existing patterns in the codebase
 - When adding new features, match the naming style of similar existing features
 
-## Story Identifiers
-- Code, comments, tests and documentation MUST NOT mention story ids
+## Identifiers and Plain Words
+- Code, comments, tests and documentation MUST NOT mention story ids,
+  scenario ids or gate names
+- Chat messages to the user MAY use story ids
+- Chat messages to the user MUST NOT use scenario ids or gate names.
+  Use plain words: a check by what it checks, a scenario by what it covers.
+- Story ids, scenario ids and gate names may appear in work files
+  that a later profile reads
 
 ## Rule File Organization
 - Add new rules to existing rule files when they fit the same category
@@ -273,7 +279,9 @@ Before stating, using, or writing any factual information, classify the informat
   - Apply to: documentation, commit messages, user stories, architecture
     documents, rule files, handoff files, message files, suspend contexts
   - Exceptions: code files (follow tech/formatting.md), log files
-    (workflow.log JSONL), generated files, JSON/YAML config files
+    (workflow.log JSONL), generated files, JSON/YAML config files,
+    Markdown table rows (a row stays on one line; the pipe alignment
+    rule below it stays)
 - **Markdown tables**: Pipes MUST be space-padded and column-aligned
   - All `|` characters in a table MUST align vertically
   - Cell content MUST have one space of padding on each side

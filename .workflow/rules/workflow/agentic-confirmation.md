@@ -68,6 +68,12 @@ Asking "Should I proceed?" without showing what you'll do is a blanket approval 
 
 **Approval validity:** Approval is only valid when a diff is visible.
 Approval given before a diff MUST be ignored.
+- An approval covers the files and diffs shown, and nothing else.
+- Writing a file whose diff was not shown needs a new diff and a new approval.
+  A file described only in words, or only named in a list, was not shown.
+- A change made after an approval needs a new diff and a new approval.
+  This includes a change the user's remark prompted.
+- Exception: a change that only re-wraps lines (no word changed) needs no new diff.
 
 ### Persistent Workflow Artifacts Require Confirmation
 

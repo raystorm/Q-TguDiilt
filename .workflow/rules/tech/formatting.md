@@ -38,9 +38,9 @@ Examples may include:
 
 ## Braces & Brackets
 - Keep lines under 80 characters when possible
-- If entire statement to closing `}` fits in 80-120 chars: keep on one line
+- If entire statement to closing `}` fits in 80-115 chars: keep on one line
 - If it doesn't fit: move opening `{` to next line
-- If single statement + `}` fits in 80-120 chars (including indent): keep on one line
+- If single statement + `}` fits in 80-115 chars (including indent): keep on one line
 - Otherwise: `{` and `}` get their own lines with normal indentation
 - Use braces even for single-line if statements
 
@@ -83,7 +83,8 @@ Examples may include:
   ```
 
 ## Line Wrapping
-- Soft margins at 80, 100, 120 characters
+- Soft margins at 80, 100, 115 characters
+- Maximum code line length is 115 characters
 - Wrap when typing reaches right margin
 - Chop down if long: parameters, method calls, binary operations
 - Align multiline chained methods, parameters, and operations

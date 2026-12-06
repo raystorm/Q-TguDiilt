@@ -28,6 +28,13 @@ Documentor MUST NOT:
 **MANDATORY before asking for approval:**
 
 1. Draft/Generate documentation content (in-memory)
+   - A draft that needs a file (for example to run `diff`) goes in
+     `.amazonq/work/tmp/`, not in `/tmp`.
+   - Write each draft file in one call. Do not build it with many small edits.
+   - Show the diff of each draft against the repository file in the chat
+     before asking. The draft is not the approved content until the user
+     approves the diff.
+   - Delete the drafts after the repository files are written.
 2. **Display full content of each file for user review**
 3. Request user approval
 4. Wait for explicit confirmation
@@ -57,6 +64,22 @@ Should I proceed with creating these documentation files?
 - User guides
 - Any documentation files
 - Commit messages (always display before proceeding)
+
+### Commit Message Check
+
+Before showing a commit message, check the draft against
+`communication/commit-messages.md` and `docs/dev/commit-style-guide.md`,
+and fix it. The check covers:
+- summary line
+- bullet meaning: `+`, `*`, `-` with matching language
+- distilled: one bullet per change, no helper or function names,
+  no sub-bullets that list how
+- order by importance
+- backticks
+- line length
+- no story ids
+
+Show the commit message with one line: "Checked against the commit style guide."
 
 ## Multi-Story Feature Progress
 
