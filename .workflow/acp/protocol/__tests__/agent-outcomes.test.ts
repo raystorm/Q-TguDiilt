@@ -9,44 +9,48 @@ import {
 } from './agent.helpers.js';
 
 const TITLE = 'Run build';
+/** The title an ask gives the edit of `editReport`: the service's, not the agent's. */
+const ASKED = 'Create /repo/a.ts';
 const failing = { evaluateToolCall: () => { throw new Error('evaluation blew up'); } };
 const endsOnce = (title: string, phrase: string) =>
    title.endsWith(phrase) && 1 === title.split(phrase).length - 1;
 
-type Way = [string, ToolCallReport, () => object, string, boolean | undefined];
+/** The title the card shows: the agent's when governance decided the call, the ask's when asked. */
+type Way = [string, ToolCallReport, () => object, string, string, boolean | undefined];
 const WAYS: Way[] = [
    ['a rule approves', readReport,
-      () => ({ rules: [{ kind: 'read', action: 'approve' }] }), 'approved by governance', false],
+      () => ({ rules: [{ kind: 'read', action: 'approve' }] }), TITLE,
+      'approved by governance', false],
    ['a rule denies', editReport,
-      () => ({ rules: [{ kind: 'edit', action: 'deny' }] }), 'denied by governance', true],
-   ['the user allows', editReport, () => ({}), 'allowed by you', false],
+      () => ({ rules: [{ kind: 'edit', action: 'deny' }] }), TITLE, 'denied by governance', true],
+   ['the user allows', editReport, () => ({}), ASKED, 'allowed by you', false],
    ['the user rejects', editReport,
-      () => ({ cx: createCx({ permission: reject }) }), 'rejected by you', true],
+      () => ({ cx: createCx({ permission: reject }) }), ASKED, 'rejected by you', true],
    ['the IDE answers cancelled', editReport,
-      () => ({ cx: createCx({ permission: { outcome: 'cancelled' } }) }), 'cancelled', undefined],
+      () => ({ cx: createCx({ permission: { outcome: 'cancelled' } }) }),
+      ASKED, 'cancelled', undefined],
    ['a forced deny (an execute with no command)', { kind: 'execute', title: TITLE },
-      () => ({ defaultAction: 'approve' }), 'denied by governance', true],
+      () => ({ defaultAction: 'approve' }), TITLE, 'denied by governance', true],
    ['evaluation fails, then the user allows', editReport,
-      () => ({ governance: failing }), 'allowed by you', false],
+      () => ({ governance: failing }), ASKED, 'allowed by you', false],
    ['evaluation fails, then the user rejects', editReport,
       () => ({ governance: failing, cx: createCx({ permission: reject }) }),
-      'rejected by you', true],
+      ASKED, 'rejected by you', true],
    ['the IDE answers nothing valid', editReport,
-      () => ({ cx: createCx({ respond: () => undefined }) }), OUTCOME.errored, true],
+      () => ({ cx: createCx({ respond: () => undefined }) }), ASKED, OUTCOME.errored, true],
    ['the approval request throws', editReport,
       () => ({ cx: createCx({ respond: () => { throw new Error('SECRET-ERR'); } }) }),
-      OUTCOME.errored, true],
+      ASKED, OUTCOME.errored, true],
 ];
 
 describe('outcomes: each way a call is decided', () => {
-   it.each(WAYS)('[H] %s', async (_name, report, options, phrase, failed) => {
+   it.each(WAYS)('[H] %s', async (_name, report, options, shown, phrase, failed) => {
       const { cx } = await playScript([
          call({ id: 'c1', kind: report.kind, title: TITLE }),
          gate({ ...report, id: 'c1', title: TITLE }),
       ], options());
       const outcome = lastTitled(cx, cardIds(cx)[0]);
-      expect(outcome.title.endsWith(phrase)).toBe(true);
-      expect(outcome.title).toContain(TITLE);
+      expect(outcome.title).toBe(`${shown} - ${phrase}`);
       if (undefined !== failed) { expect('failed' === outcome.status).toBe(failed); }
    });
 
@@ -63,7 +67,7 @@ describe('outcomes: each way a call is decided', () => {
       await agent.cancel({ sessionId });
       answer.resolve({ outcome: allow });
       await turn;
-      expect(lastTitled(cx, cardIds(cx)[0]).title.endsWith('cancelled')).toBe(true);
+      expect(lastTitled(cx, cardIds(cx)[0]).title).toBe(`${ASKED} - cancelled`);
    });
 
    it('[H] a call that arrives after the cancel: the card says cancelled', async () => {
@@ -94,13 +98,69 @@ describe('outcomes: what happens to the title afterwards', () => {
          update({ id: 'c1', status: 'completed' }),
       ]);
       const updates = updatesOf(cx, cardIds(cx)[0]);
-      const titled = updates.filter(each => undefined !== each.title);
-      const [, , second, third] = titled;
-      expect(second.title).toContain('Run build (2)');
-      expect(endsOnce(second.title, 'allowed by you')).toBe(true);
-      expect(third.title).toContain('Run build (3)');
-      expect(endsOnce(third.title, 'allowed by you')).toBe(true);
-      expect(updates[updates.length - 1]).not.toHaveProperty('title');
+      const titled  = updates.filter(each => undefined !== each.title);
+      expect(titled.map(each => each.title)).toEqual([TITLE, ASKED, `${ASKED} - allowed by you`]);
+      const later = updates.slice(updates.indexOf(titled[2]) + 1);
+      expect(later).toHaveLength(3);
+      for (const each of later) { expect(each).not.toHaveProperty('title'); }
+      expect(later[2].status).toBe('completed');
+   });
+
+   it('[H] a retitle while the user decides does not reach the card either', async () => {
+      const answer = deferred<unknown>();
+      const cx     = createCx({ respond: () => answer.promise });
+      const driver = createDriverSpy(async (_command: string, options: any) => {
+         options.onUpdate?.({ type: 'tool_call', id: 'c1', kind: 'edit', title: TITLE });
+         const decision = options.onToolCall({ ...editReport, id: 'c1', title: TITLE });
+         await vi.waitFor(() => expect(requestsOf(cx)).toHaveLength(1));
+         options.onUpdate?.({ type: 'tool_call', id: 'c1', title: 'Agent retitle' });
+         answer.resolve({ outcome: allow });
+         await decision;
+         return { text: '', sessionId: 'drv', toolCalls: [] };
+      });
+      const { turn } = await begin(driver, { cx });
+      await turn;
+      const updates = updatesOf(cx, cardIds(cx)[0]);
+      expect(JSON.stringify(updates)).not.toContain('Agent retitle');
+      expect(lastTitled(cx, cardIds(cx)[0]).title).toBe(`${ASKED} - allowed by you`);
+   });
+
+   it('[H] an asked execute is titled by its command', async () => {
+      const command = 'ls -la';
+      const { cx } = await playScript([
+         call({ id: 'c1', kind: 'execute', title: TITLE, command }),
+         gate({ id: 'c1', kind: 'execute', title: TITLE, command }),
+      ]);
+      expect(lastTitled(cx, cardIds(cx)[0]).title).toBe(`Run: ${command} - allowed by you`);
+   });
+
+   it('an ask title that ends like a phrase does not hide the real outcome', async () => {
+      const command = 'echo allowed by you';
+      const { cx } = await playScript([
+         call({ id: 'c1', kind: 'execute', title: TITLE, command }),
+         gate({ id: 'c1', kind: 'execute', title: TITLE, command }),
+      ], { cx: createCx({ permission: reject }) });
+      const outcomes = updatesOf(cx, cardIds(cx)[0])
+         .filter(each => each.title?.endsWith('rejected by you'));
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0].title).toBe(`Run: ${command} - rejected by you`);
+      expect(outcomes[0].status).toBe('failed');
+   });
+
+   it('asked and unasked calls in one turn each end with their own title', async () => {
+      const asking = createCx({
+         respond: (_params, index) => ({ outcome: 0 === index ? allow : reject }),
+      });
+      const run    = { id: 'c3', kind: 'execute' as const, title: 'Run it', command: 'x' };
+      const { cx } = await playScript([
+         call({ id: 'c1', kind: 'edit', title: 'Edit a.ts' }), gate({ ...editReport, id: 'c1' }),
+         call({ id: 'c2', kind: 'read', title: 'Read a.ts' }), gate({ ...readReport, id: 'c2' }),
+         call(run), gate(run),
+      ], { cx: asking, rules: [{ kind: 'read', action: 'approve' }] });
+      expect(cardIds(cx).map(id => lastTitled(cx, id).title)).toEqual([
+         `${ASKED} - allowed by you`, 'Read a.ts - approved by governance',
+         'Run: x - rejected by you',
+      ]);
    });
 
    it.each([
@@ -151,7 +211,10 @@ describe('outcomes: what happens to the title afterwards', () => {
       expect(title.endsWith('approved by governance')).toBe(true);
    });
 
-   it('[H] an outcome does not carry into the next turn or into another chat', async () => {
+   it.each([
+      ['a call a rule denied', { rules: [{ kind: 'edit', action: 'deny' }] }],
+      ['a call that was asked', {}],
+   ])('[H] an outcome does not carry into the next turn or chat: %s', async (_name, options) => {
       const scripted = createScriptedDriver();
       scripted.script([
          call({ id: 'c1', kind: 'edit', title: 'T1' }),
@@ -159,7 +222,7 @@ describe('outcomes: what happens to the title afterwards', () => {
       ]);
       scripted.script([call({ id: 'c1', kind: 'edit', title: 'T2' })]);
       scripted.script([call({ id: 'c1', kind: 'edit', title: 'T3' })]);
-      const first = await begin(scripted.driver, { rules: [{ kind: 'edit', action: 'deny' }] });
+      const first = await begin(scripted.driver, options);
       await first.turn;
       const next = createCx();
       await first.agent.prompt({ sessionId: first.sessionId, ...textParam('again') }, next);

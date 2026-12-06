@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { call, gate } from '../../drivers/__tests__/fake-governed-driver.js';
 import {
-   allow, begin, cardIds, createCx, createOpenAsksDriver, deferred, denials, detailsOf,
-   editReport, eventsOf, namedTrace, playScript, reject, requestsOf, traceOf, updatesOf,
+   allow, approvalText, begin, cardIds, createCx, createOpenAsksDriver, deferred, denials,
+   detailsOf, editReport, eventsOf, namedTrace, playScript, reject, requestsOf, traceOf, updatesOf,
 } from './agent.helpers.js';
+
+const LINE = `text:${approvalText('Create /repo/a.ts')}`;
 
 describe('the ask on its card', () => {
    it('[H] the detail goes on the call\'s card, then the request names it', async () => {
@@ -11,7 +13,8 @@ describe('the ask on its card', () => {
          call({ id: 'c1', kind: 'edit', title: 'Edit a.ts', paths: ['/repo/a.ts'] }),
          gate({ ...editReport, id: 'c1' }),
       ]);
-      expect(namedTrace(cx, ['c1']).slice(0, 3)).toEqual(['card:c1', 'detail:c1', 'request:c1']);
+      expect(namedTrace(cx, ['c1']).slice(0, 4))
+         .toEqual(['card:c1', 'detail:c1', LINE, 'request:c1']);
       const [id] = cardIds(cx);
       const detail = detailsOf(cx)[0].params.update;
       expect(detail.sessionUpdate).toBe('tool_call_update');
@@ -19,7 +22,10 @@ describe('the ask on its card', () => {
       expect(detail.rawInput).toMatchObject({
          paths: editReport.paths, diff: editReport.diff, rawInput: editReport.rawInput,
       });
-      expect(requestsOf(cx)[0].params.toolCall).toEqual({ toolCallId: id });
+      expect(requestsOf(cx)[0].params.toolCall).toEqual({
+         toolCallId: id, kind: 'edit', title: 'Create /repo/a.ts',
+         locations: [{ path: '/repo/a.ts' }], rawInput: detail.rawInput,
+      });
    });
 
    it('[H] the detail of an execute carries the whole command', async () => {
@@ -31,20 +37,20 @@ describe('the ask on its card', () => {
       expect(detailsOf(cx)[0].params.update.rawInput.command).toBe(command);
    });
 
-   it('[H] the detail does not replace the card\'s title', async () => {
+   it('[H] the detail retitles the card with the ask title, not the agent\'s', async () => {
       const { cx } = await playScript([
          call({ id: 'c1', kind: 'execute', title: 'Edit a.ts', command: 'touch x' }),
          gate({ id: 'c1', kind: 'execute', title: 'Edit a.ts', command: 'touch x' }),
       ]);
       const [card, ...later] = updatesOf(cx, cardIds(cx)[0]);
       expect(card.title).toBe('Edit a.ts');
+      expect(later[0].title).toBe('Run: touch x');
       for (const each of later) {
-         expect(each.title ?? 'Edit a.ts').toContain('Edit a.ts');
          expect(each.title ?? '').not.toContain('Requested action');
          expect(each.title ?? '').not.toBe('touch x');
       }
-      expect(later[0]).not.toHaveProperty('title');
       expect(later[0]).not.toHaveProperty('status');
+      expect(later[0].rawInput.command).toBe('touch x');
       expect(later[0].rawInput.agentTitle).toBe('Edit a.ts');
    });
 
@@ -66,20 +72,26 @@ describe('the ask on its card', () => {
    it('[H] a report with no id gets a card of its own, as before', async () => {
       const { cx } = await playScript([gate(editReport)]);
       const trace = traceOf(cx);
-      expect(trace).toHaveLength(2);
+      expect(trace).toHaveLength(3);
       expect(trace[0]).toMatch(/^card:./);
       expect(trace[0]).not.toBe('card:-');
-      expect(trace[1]).toBe(`request:${trace[0].slice('card:'.length)}`);
+      expect(trace[1]).toBe(LINE);
+      expect(trace[2]).toBe(`request:${trace[0].slice('card:'.length)}`);
       expect(detailsOf(cx)[0].params.update.rawInput).toMatchObject({ diff: editReport.diff });
    });
 
    it('[H] an id that was never announced is announced first', async () => {
       const { cx } = await playScript([gate({ ...editReport, id: 'c9' })]);
-      expect(namedTrace(cx, ['c9']).slice(0, 3)).toEqual(['card:c9', 'detail:c9', 'request:c9']);
-      const [card] = updatesOf(cx, cardIds(cx)[0]);
+      expect(namedTrace(cx, ['c9']).slice(0, 4))
+         .toEqual(['card:c9', 'detail:c9', LINE, 'request:c9']);
+      const updates = updatesOf(cx, cardIds(cx)[0]);
+      const [card, detail, outcome] = updates;
+      expect(updates).toHaveLength(3);
       expect(card.sessionUpdate).toBe('tool_call');
-      expect(typeof card.title).toBe('string');
+      expect(card.title).toBe(editReport.title);
       expect(JSON.stringify(card)).not.toContain(editReport.diff);
+      expect(detail.title).toBe('Create /repo/a.ts');
+      expect(outcome.title).toBe('Create /repo/a.ts - allowed by you');
    });
 
    it('[H] a detail that cannot be sent means no request and a deny', async () => {

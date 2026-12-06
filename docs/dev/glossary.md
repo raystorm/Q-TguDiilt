@@ -634,8 +634,10 @@ Rules match on kind, command, path, and file name; first match wins.
 Ask
 : A governance outcome that sends the decision to the user.  
 The user first sees the specifics (command, paths, diff, parameters),
-then the approval request. Anything but an explicit Allow is a deny.
-The specifics appear on the call's Card.
+then one `Approval needed:` chat line, then the approval request.
+Anything but an explicit Allow is a deny.
+The specifics appear on the call's Card. The title of the line and of the
+request is made by the service, never taken from the agent.
 
 Fail Closed
 : When governance cannot decide safely, the outcome is never approve.  
@@ -710,8 +712,9 @@ and their own stop reason.
 
 Card
 : How the chat shows one Tool Call: a `tool_call` the IDE keeps updating.  
-Shows the kind, the agent's title, the status, and the command or paths. Never
-a diff or other raw input. Its title ends with the Outcome once governance has
+Shows the kind, the title, the status, and the command or paths. The title is
+the agent's until the call is asked, and the service's from then on. Never a
+diff or other raw input. Its title ends with the Outcome once governance has
 finished with the call, and an Ask puts its specifics on it.
 
 Outcome

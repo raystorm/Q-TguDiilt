@@ -486,8 +486,18 @@ export function askDetails(report: ToolCallReport): Omit<AskDetails, 'command'> 
    return details;
 }
 
-/** True when an ask would show the user something: a command, paths, a diff, raw input or a title. */
+/**
+ * Kinds whose ask has the agent's title as the only statement of what is being done: the paths and
+ * raw input say what the call touches, not what it does.
+ */
+const TITLE_KINDS: readonly ToolCallKind[] = ['fetch', 'other', 'think', 'read', 'search'];
+
+/**
+ * True when an ask would show the user something. For a kind in `TITLE_KINDS` that is a title, and
+ * nothing else counts. For the other kinds: a command, paths, a diff, raw input or a title.
+ */
 function hasDetails(report: ToolCallReport, paths: string[]): boolean {
+   if (TITLE_KINDS.includes(report.kind)) { return '' !== report.title.trim(); }
    const rawInput = report.rawInput;
    const hasRaw   = undefined !== rawInput && null !== rawInput
       && ('object' !== typeof rawInput || 0 < Object.keys(rawInput).length);
@@ -502,9 +512,10 @@ function hasDetails(report: ToolCallReport, paths: string[]): boolean {
  * or `move` without usable paths) is a driver defect and is denied outright,
  * even under `default: approve`. Several paths are each matched by first
  * match; the most restrictive result wins (`deny` > `ask` > `approve`). A
- * report that would be asked about but has nothing to show the user (no
- * command, usable paths, diff or raw input, and a blank title) is denied:
- * an ask nobody can judge is not an ask.
+ * `fetch`, `other`, `think`, `read` or `search` call that would be asked
+ * about but has a blank title is denied, whatever else the report holds:
+ * an ask nobody can judge is not an ask. A rule or the default that
+ * approves or denies such a call still decides first.
  */
 export function evaluateToolCall(config: GovernanceConfig, report: ToolCallReport): Decision {
    if ('execute' === report.kind) {

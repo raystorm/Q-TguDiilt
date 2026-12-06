@@ -32,7 +32,8 @@ Source lives under `.workflow/acp/governance/`.
 - **Tool-call reports are matched on `kind`, `command` and `paths`
   only.** The title, annotation hints and raw request are never matched.
 - **A report missing what its kind needs is denied**, not asked. So is a
-  report that would be asked about with nothing to show the user.
+  `fetch`, `other`, `think`, `read` or `search` report that would be asked
+  about with a blank title.
 - **Every decision and config error is logged**, with the logged
   command redacted (full detail still reaches the `ask` payload a user
   reviews, never the log).
@@ -63,9 +64,15 @@ when it was forced. The steps:
    kinds that carry paths.
 5. **Reduce.** The most restrictive path result wins: `deny` over `ask`
    over `approve`.
-6. **Nothing to show.** An `ask` result for a report with no command, no
-   usable path, no diff, no raw input and a blank title is `deny`
-   (`missing_details`). A title alone still asks (a mode switch).
+6. **No title.** An `ask` result for a `fetch`, `other`, `think`, `read`
+   or `search` report with a blank title is `deny` (`missing_details`),
+   whatever paths, diff or raw input it holds: for these kinds the title
+   is the only statement of what the call does. A rule or the default
+   that approves or denies such a report decides first. A title alone
+   still asks (a mode switch). For any other kind the test is the older
+   one: a command, a usable path, a diff, raw input or a title is enough
+   (steps 1 and 2 already deny an `execute`, `edit`, `delete` or `move`
+   that has no command or path).
 7. **Ask details.** An `ask` carries every path of the report as given,
    plus `command`, `diff` and `rawInput` when present.
 
@@ -170,7 +177,8 @@ means no rule matched. A denial forced by a missing field has no
   redacted `command` (`execute` only), `paths` (array, only for kinds
   with paths, each cut at 500 characters with `…`), `matchedRule`,
   `action`, and `reason` when forced (`missing_command`, `missing_paths`,
-  `missing_details` or `parent_segment`). Empty fields are omitted. The plain
+  `missing_details` (a `fetch`, `other`, `think`, `read` or `search` call
+  with no title) or `parent_segment`). Empty fields are omitted. The plain
   `evaluate(command)` entry carries the redacted `command`, `matchedRule`
   and `action`.
   The service log writer redacts a value only when it contains whitespace,

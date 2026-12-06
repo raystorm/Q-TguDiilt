@@ -2,11 +2,13 @@
  * Tool-call cards: how a turn's tool calls are shown in the chat. One instance per turn,
  * dropped when the turn ends, so no state crosses turns or chats. It maps the agent's call id
  * to the card id, builds the ACP `tool_call` (first sight of an id) or `tool_call_update`, and
- * remembers each card's last agent title and outcome, so the outcome survives a later retitle.
- * A card shows only what identifies the call (kind, title, status, paths, the command), never a
- * diff, other raw input or content.
+ * remembers each card's title base and outcome, so the outcome survives a later retitle. The title
+ * base is the agent's last title until the call is asked; from then on it is the title the ask
+ * showed, and the agent's titles no longer reach the card. A card shows only what identifies the
+ * call (kind, title, status, paths, the command), never a diff, other raw input or content; the
+ * one exception is the detail an ask sends, which carries the specifics.
  */
-import type { ToolCallReport, TurnUpdate } from '../drivers/governed-driver.js';
+import type { ToolCallKind, ToolCallReport, TurnUpdate } from '../drivers/governed-driver.js';
 import type { AskDetails } from '../shared/types.js';
 
 /** How governance finished with a call; the title of its card ends with the phrase. */
@@ -32,10 +34,29 @@ const ASK_TITLE = 'Requested action';
 
 type CallUpdate = Extract<TurnUpdate, { type: 'tool_call' }>;
 
-/** What an ask sends before its request: the update that carries the specifics, and its card. */
+/** What an ask shows of the call: the title the service made, the kind and every path. */
+export interface AskShown {
+   kind:       ToolCallKind;
+   title:      string;
+   locations?: Array<{ path: string }>;
+}
+
+/** The fields the detail update and the approval request both carry. */
+export interface AskToolCall extends AskShown {
+   toolCallId: string;
+   rawInput:   AskDetails;
+}
+
+/**
+ * What an ask sends before its request: the update that carries the specifics, its card, the
+ * `toolCall` the request names it with, and the chat line that repeats the title. An ask outside
+ * a turn has no `toolCall` and no line.
+ */
 export interface AskCard {
    update:      unknown;
    toolCallId?: string;
+   toolCall?:   AskToolCall;
+   line?:       unknown;
 }
 
 const titled = (title: string | undefined, outcome: Outcome) =>
@@ -54,7 +75,7 @@ export function ownCard(specifics: AskDetails, toolCallId?: string) {
 
 export function createCards(turn: number) {
    /** Per agent call id; being in the map means the card was sent. */
-   const known = new Map<string, { title?: string; outcome?: Outcome }>();
+   const known = new Map<string, { title?: string; outcome?: Outcome; asked?: boolean }>();
    let ownSeq = 0;
    const idOf = (id: string) => `t${turn}:${id}`;
 
@@ -66,7 +87,8 @@ export function createCards(turn: number) {
 
       const fields: Record<string, unknown> = {};
       if (undefined !== update.kind) { fields.kind = update.kind; }
-      if (undefined !== update.title) {
+      // Once the call was asked, its title is the one the ask showed.
+      if (undefined !== update.title && !entry.asked) {
          entry.title  = update.title;
          fields.title = undefined === entry.outcome
             ? update.title : titled(update.title, entry.outcome);
@@ -111,19 +133,24 @@ export function createCards(turn: number) {
       },
 
       /**
-       * What an ask sends: the specifics as an update on the call's card, or, for a call with
-       * no id, a card of its own with an id the service makes.
+       * What an ask sends: the title, kind, paths and specifics as an update on the call's card,
+       * or, for a call with no id, a card of its own with an id the service makes. The request
+       * names the call with the same fields. A call with an id is marked asked, and its title base
+       * becomes the title shown, so the outcome keeps what the user was asked.
        */
-      askCard(id: string | undefined, specifics: AskDetails): AskCard {
-         if (undefined !== id) {
-            const toolCallId = idOf(id);
-            return {
-               update: { sessionUpdate: 'tool_call_update', toolCallId, rawInput: specifics },
-               toolCallId,
-            };
+      askCard(id: string | undefined, specifics: AskDetails, shown: AskShown): AskCard {
+         const toolCallId = undefined !== id ? idOf(id) : `t${turn}.ask${++ownSeq}`;
+         const toolCall: AskToolCall = { toolCallId, ...shown, rawInput: specifics };
+         if (undefined === id) {
+            const update = { sessionUpdate: 'tool_call', status: 'pending', ...toolCall };
+            return { update, toolCallId, toolCall };
          }
-         const toolCallId = `t${turn}.ask${++ownSeq}`;
-         return { update: ownCard(specifics, toolCallId), toolCallId };
+         const entry = known.get(id) ?? {};
+         known.set(id, entry);
+         entry.asked = true;
+         entry.title = shown.title;
+         const update = { sessionUpdate: 'tool_call_update', ...toolCall };
+         return { update, toolCallId, toolCall };
       },
    };
 }

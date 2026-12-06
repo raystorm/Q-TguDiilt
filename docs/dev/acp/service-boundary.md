@@ -110,6 +110,7 @@ The seam is the folder `protocol/agent/`, one module for each concern:
 | --------------- | -------------------------------------------------------------- |
 | `index.ts`      | `createAgent`: the wiring and the ACP session methods          |
 | `tool-calls.ts` | Asks and tool calls: governance, cards, approval requests      |
+| `ask-title.ts`  | The title of an approval request, and the chat line before it  |
 | `turn.ts`       | `runTurn`: one turn, one `driver.execute`                      |
 | `activation.ts` | `applyActivation`, `governedDriver`, `releaseDriverSession`    |
 | `loop.ts`       | `runLoop`: the automated changeover process                    |
@@ -198,15 +199,23 @@ for one turn and drops it when the turn ends, so nothing crosses turns.
   sent announces the card first. The card id combines the service's turn
   counter with the agent's call id, so an agent that reuses a call id in
   a later turn, or in a new downstream session, gets a different card.
-- **What a card shows.** The kind, the agent's title (`Tool call` when it
-  has none), the status (`running` is sent as `in_progress`), and for a
+- **What a card shows.** The kind, the title (`Tool call` when the agent
+  gave none), the status (`running` is sent as `in_progress`), and for a
   command or file call the command (as `rawInput: { command }`) or the
   paths (as locations). That is what governance matched, so a title that
   says something else cannot hide it. A card never carries a diff, other
-  raw input or content blocks.
+  raw input or content blocks. The one exception is the detail update of
+  an ask (see "Ask flow"), which carries the specifics as `rawInput`.
+- **The title base.** The card keeps a title base, the text the outcome
+  follows. Until the call is asked it is the agent's last title. The ask
+  sets it to the title the service made (`Create /path`, `Run: <command>`)
+  and marks the call asked; from then on the agent's titles for that call
+  do not reach the card. A call that was never asked keeps the agent's
+  title.
 - **Outcome.** When governance has finished with a call, the card's title
-  becomes `<agent title> - <outcome>`, in one update that carries only
-  the title and, for a failure, the status:
+  becomes `<title base> - <outcome>`, in one update that carries only
+  the title and, for a failure, the status. A call that was asked ends as
+  `Create /full/path - allowed by you`:
   - `approved by governance`: a rule approved the call.
   - `denied by governance`: a rule denied it, or the report was unusable.
     The status is `failed`.
@@ -220,8 +229,9 @@ for one turn and drops it when the turn ends, so nothing crosses turns.
 - A later title from the agent keeps the outcome, once. The outcome never
   goes into the card's content, which would erase what the IDE shows. If
   the sink is dead (see "Delivery failure"), the outcome is not seen.
-- **The ask.** See "Ask flow". The detail goes on the call's card and the
-  approval request names it.
+- **The ask.** See "Ask flow". The detail goes on the call's card, which
+  it retitles, and the approval request names the call with the same
+  fields.
 
 ## Session lifecycle & mapping
 
@@ -731,27 +741,43 @@ An allow covers that one report only; nothing is remembered.
 
 ## Ask flow (governance approvals)
 
-Governance asks are surfaced to the IDE user as **two messages, in
-order**:
+Governance asks are surfaced to the IDE user as **three messages, in
+order**. The service names the call in all of them with a title it makes
+(`agent/ask-title.ts`), never one the agent wrote:
 
 1. A detail `session/update` carrying the full specifics — command, file
-   paths, diff/patch, tool parameters — as an `AskDetails` payload. It
-   also carries `kind`, `agentTitle` (the agent's title, labelled as
-   display text and never used as a command), and `note` when governance
-   could not evaluate. For a call with an id it is a `tool_call_update`
-   on the call's card, with no title or status, so the card keeps its
-   title. For a report with no id it is a `tool_call` of its own, with an
-   id the service makes (`status: 'pending'`, titled with the command, or
-   `Requested action`); that card gets no outcome, and a report with no
+   paths, diff/patch, tool parameters — as an `AskDetails` payload in
+   `rawInput`. It also carries `kind`, the `title` and, when the report
+   has paths, `locations` (every usable path, in the report's order,
+   as given). The payload holds `agentTitle` (the agent's title, labelled
+   as display text, never used as a command or as the title), and `note`
+   when governance could not evaluate. For a call with an id it is a
+   `tool_call_update` on the call's card, with no status; its title
+   becomes the card's title base. For a report with no id it is a
+   `tool_call` of its own, with an id the service makes
+   (`status: 'pending'`); that card gets no outcome, and a report with no
    id that a rule decides gets no card.
-2. The approval request (`session/request_permission`) with allow/reject
-   options. It names the card (`toolCall.toolCallId`), so the IDE ties the
-   question to the call. The exported `ask()` helper sends the card of its
-   own without an id, and its request names no card.
+2. One chat line, as a paragraph of its own: `Approval needed: ` and the
+   title in a markdown code span (`approvalLine`). Each line break in the
+   title is shown as the two characters `\n`, and the fence is one
+   backtick longer than the longest run of backticks in the title, so a
+   command cannot start a second line or close the span.
+3. The approval request (`session/request_permission`) with allow/reject
+   options. Its `toolCall` holds the same fields as the detail update
+   (`toolCallId`, `kind`, `title`, `locations`, `rawInput`), so the IDE
+   shows the same thing whichever message it renders. The exported
+   `ask()` helper (an ask with no tool call) sends a card of its own,
+   titled with the command or `Requested action`, no chat line, and its
+   request names no card.
 
-The user MUST see the specifics (message 1) before the approval request
-(message 2). The default Kiro+ACP ask presentation is insufficient (no
-command/paths/diff) and is not relied on to carry the specifics.
+The user MUST see the specifics (message 1) and the line (message 2)
+before the approval request (message 3). Neither the IDE's dialog nor
+the agent's own ask presentation is relied on to carry them. In a live
+IntelliJ check the dialog for a file edit showed only Allow and Reject,
+so the line is the only reliable place that names the file; for a shell
+call IntelliJ drew its own terminal box with the full command, and the
+retitled card was not visible. The request shows what is approved; it
+does not prove that only approved calls run (`governance_unrequested`).
 
 `AskDetails` is the governance ⇄ boundary contract (`shared/types.ts`):
 governance produces it, the boundary delivers it.
@@ -759,20 +785,60 @@ governance produces it, the boundary delivers it.
 The user's answer is one of `allow`, `reject`, `cancelled`, or `invalid`
 (a missing outcome or an unknown option). Only `allow` approves.
 
+### The title
+
+Made from the report's own fields; no agent text is in it except where
+noted. A path is shown in full, as given, in the report's order; a blank
+entry is left out. A command is not redacted and not cut.
+
+- `edit`: `Create <path>`, `Edit <path>` or `Edit or create <path>`. With
+  several paths the verb comes once, with a count: `Edit 3 paths: /a; /b; /c`.
+  No usable path: `Edit (no details given)`.
+- `delete`: `Delete <path>`, with the same form for several paths.
+- `move`: `Move: <path>, <path>`. The order says nothing about direction.
+- `execute`: `Run: <command>`.
+- `fetch`, `other`, `read`, `search`, `think`: the label (`Fetch`,
+  `Other tool`, `Read`, `Search`, `Think`) and the agent's title, quoted,
+  as `Fetch (agent's description: "<title>")`. These kinds have nothing
+  else that says what the call does, which is why a blank title is denied
+  (`missing_details`) before the ask.
+- A report that governance never checked (a governance failure asks with
+  a note) may lack what its kind needs: the title then ends in
+  `(no details given)`, or `(no description given)` for the five kinds
+  above.
+
+Create or Edit is decided at the moment of the ask, with `lstat` on each
+path (`AgentDeps.lstat`; the file system's by default). Every path
+missing (`ENOENT`) is Create, every path found is Edit, and anything
+else (another error, a relative path, a mix of the two) is Edit or
+create. The service never reads the file and never uses the agent's diff
+for this. An abort during the lookup ends the call as `cancelled` before
+anything is shown (`titleUnlessAborted`).
+
+### The chat line
+
+- It is sent after the detail update and before the request, through the
+  same place in the sink, so agent text that arrives meanwhile follows the
+  request.
+- It is service text, like `Changeover: sending ...`. It is not part of
+  the driver's result text, so it is never read as a completion-block
+  suggestion and never part of the `changeover_reply` excerpt. In a
+  handoff turn it comes before the turn's own text and the stop line.
+- A call a rule decides, a call reported after its turn ended or after the
+  cancel, and the `ask()` helper send no line.
+
 ### Failure handling
 
 Anything but an explicit allow denies, and the session stays usable:
 
-| Situation                               | Result                    | Logged reason      |
-| --------------------------------------- | ------------------------- | ------------------ |
-| User rejects                            | deny                      | none               |
-| IDE answers cancelled                   | deny                      | `cancelled`        |
-| Answer missing or unrecognized          | deny                      | `invalid_answer`   |
-| Detail update or approval request fails | deny; no approval request | `ask_failed`       |
-|                                         | follows a failed detail   |                    |
-| Governance evaluation throws            | ask, with a `note`; deny  | `evaluation_error` |
-|                                         | if the ask fails          |                    |
-| Tool call after the turn ended          | deny; not evaluated       | `turn_ended`       |
+| Situation                            | Result                                           | Logged reason      |
+|--------------------------------------|--------------------------------------------------|--------------------|
+| User rejects                         | deny                                             | none               |
+| IDE answers cancelled                | deny                                             | `cancelled`        |
+| Answer missing or unrecognized       | deny                                             | `invalid_answer`   |
+| Detail update, line or request fails | deny; no request follows a failed update or line | `ask_failed`       |
+| Governance evaluation throws         | ask, with a `note`; deny if the ask fails        | `evaluation_error` |
+| Tool call after the turn ended       | deny; not evaluated                              | `turn_ended`       |
 
 There is no timeout and no retry. The IDE's error text is never logged.
 A tool call reported after its turn ended is logged at info level with `answeredBy: failure`.
@@ -787,13 +853,19 @@ After a cancel, failures are part of the cancel:
 | An update cannot be delivered           | turn carries on         | `update_delivery_failed`                 |
 | `close` fails on disconnect             | sessions still released | `close_failed` with `failureKind`        |
 
+An abort during the Create or Edit lookup ends the call as above, with nothing shown. An abort
+after the detail update and before the chat line sends no line and no request.
+
 ### Outcome logging
 
 After an ask or a failure the handler writes a `governance_outcome`
 entry: `sessionId`, `callId`, `action`, `answeredBy` (`user`, `failure`
 or `cancel`), and `reason` when there is one. It shares `sessionId` and
 `callId` with the engine's `governance_decision` entry for the same
-report. A report decided by a rule writes only the decision entry.
+report. A report decided by a rule writes only the decision entry. The
+title, the chat line and the lookup write no entry: the title, the
+command and the paths reach the client only, beyond what governance
+logged before.
 
 ## Error model
 
@@ -828,6 +900,9 @@ prompt text are written to logs.
 - **One handoff file and one message file.** There is one `HANDOFF.md` and one `MESSAGE.md`
   per working folder. Two chats that run the automated changeover process at the same time
   share them.
+- **The Create or Edit lookup has no time limit.** The service asks the
+  file system (`lstat`) before it shows an edit ask. A call whose lookup
+  never returns holds the ask until the user cancels the turn.
 - **Side trips.** One at a time, with no limit on the moves inside it. A side-trip profile that
   is the main profile, or the profile that sent to it, shares that profile's status file name,
   because the trip reuses the workflow id. The parked agent process sits idle while the trip

@@ -105,8 +105,9 @@ describe('cards: ids', () => {
       ]);
       const trace = namedTrace(cx, ['c1']);
       expect(trace.map(entry => entry.split(':')[0]))
-         .toEqual(['card', 'update', 'detail', 'request', 'update']);
-      expect(trace.every(entry => entry.endsWith(':c1'))).toBe(true);
+         .toEqual(['card', 'update', 'detail', 'text', 'request', 'update']);
+      const named = trace.filter(entry => !entry.startsWith('text:'));
+      expect(named.every(entry => entry.endsWith(':c1'))).toBe(true);
    });
 
    it.each([

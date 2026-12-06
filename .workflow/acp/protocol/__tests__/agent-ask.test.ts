@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { gate } from '../../drivers/__tests__/fake-governed-driver.js';
+import { useTempDir } from '../../drivers/__tests__/catalog-fixtures.js';
 import {
-   createCx, makeAgent, newSessionArgs, type Cx, requestsOf, detailsOf, runTurn, textParam,
+   cardIds, createCx, eventsOf, handoffTurn, lastTitled, loopRig, loopRoutes, makeAgent, newSessionArgs,
+   type Cx, requestsOf, detailsOf, runHandoff, runTurn, stopsOf, textParam,
 } from './agent.helpers.js';
 
 // Group 4: Ask — detail before approval -----------------------------------
@@ -88,7 +91,7 @@ describe('Group 13 — ask payload', () => {
    it('the title never becomes the command', async () => {
       const { cx } = await runTurn([{ kind: 'fetch', title: 'rm -rf /' }]);
       expect(detailOf(cx).command).toBeUndefined();
-      expect(detailsOf(cx)[0].params.update.title).toBe('Requested action');
+      expect(detailsOf(cx)[0].params.update.title).toBe('Fetch (agent\'s description: "rm -rf /")');
       expect(detailOf(cx).agentTitle).toBe('rm -rf /');
    });
 
@@ -96,5 +99,35 @@ describe('Group 13 — ask payload', () => {
       const { cx } = await runTurn([{ kind: 'other', title: 'Switch mode' }]);
       expect(requestsOf(cx)).toHaveLength(1);
       expect(detailOf(cx)).toMatchObject({ kind: 'other', agentTitle: 'Switch mode' });
+   });
+});
+
+describe('no title, no ask', () => {
+   const dirOf    = useTempDir();
+   const untitled = { id: 'c1', kind: 'fetch' as const, title: '', rawInput: { url: 'x' } };
+
+   it('[H] a call with no title to show is denied: no detail, no request, the card says denied', async () => {
+      const { cx, logger } = await runTurn([untitled]);
+      expect(detailsOf(cx)).toHaveLength(0);
+      expect(requestsOf(cx)).toHaveLength(0);
+      expect(lastTitled(cx, cardIds(cx)[0]).title.endsWith('denied by governance')).toBe(true);
+      expect(eventsOf(logger, 'governance_decision').map(entry => entry.data))
+         .toMatchObject([{ action: 'deny', reason: 'missing_details' }]);
+   });
+
+   it('the same call with a title is asked', async () => {
+      const { cx, logger } = await runTurn([{ ...untitled, title: 'Get docs' }]);
+      expect(detailsOf(cx)).toHaveLength(1);
+      expect(requestsOf(cx)).toHaveLength(1);
+      expect(eventsOf(logger, 'governance_decision').map(entry => entry.data))
+         .toMatchObject([{ action: 'ask' }]);
+   });
+
+   it('[H] in a handoff turn the denied call stops the start', async () => {
+      const rig  = loopRig({ routes: loopRoutes, dir: dirOf() });
+      const turn = [gate(untitled), ...handoffTurn(rig, 'Enforcer')];
+      await runHandoff(rig, 'typed', turn);
+      expect(stopsOf(rig, 'typed')).toMatchObject([{ reason: 'call_refused' }]);
+      expect(rig.scripted.beta.seen).toHaveLength(0);
    });
 });

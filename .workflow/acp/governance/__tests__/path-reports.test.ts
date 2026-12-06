@@ -97,6 +97,67 @@ describe('path reports: the other kinds', () => {
    });
 });
 
+describe('path reports: no title, no ask', () => {
+   /** The kinds whose ask has only the agent's title to say what is being done. */
+   const TITLED: ToolCallKind[]     = ['fetch', 'other', 'think', 'read', 'search'];
+   /** The titled kinds the shipped config has no rule for. */
+   const UNCOVERED: ToolCallKind[]  = ['fetch', 'other', 'think'];
+   const WITH_PATHS: ToolCallKind[] = ['read', 'search'];
+   const BLANK  = ['', '   '];
+   const RAW    = { url: 'x' };
+   const DENIED = { action: 'deny', reason: 'missing_details' };
+
+   it.each(TITLED)('[H] %s with a blank title and raw input is denied, not asked', kind => {
+      for (const title of BLANK) {
+         expect(evaluateToolCall(withDefault('ask'), { kind, title, rawInput: RAW })).toMatchObject(DENIED);
+      }
+   });
+
+   it.each(UNCOVERED)('[H] %s with a blank title is denied under the shipped config', kind => {
+      for (const title of BLANK) {
+         expect(evaluateToolCall(SHIPPED, { kind, title, rawInput: RAW })).toMatchObject(DENIED);
+      }
+   });
+
+   it.each(WITH_PATHS)('[H] %s with a path and a blank title is denied, not asked', kind => {
+      for (const title of BLANK) {
+         const report = { kind, title, paths: ['/repo/a.ts'] };
+         expect(evaluateToolCall(withDefault('ask'), report)).toMatchObject(DENIED);
+         expect(evaluateToolCall(withDefault('ask'), { ...report, rawInput: RAW })).toMatchObject(DENIED);
+      }
+   });
+
+   it.each(TITLED)('%s with a title is asked', kind => {
+      const report = { kind, title: 'Fetch docs', rawInput: RAW };
+      expect(evaluateToolCall(withDefault('ask'), report).action).toBe('ask');
+   });
+
+   it.each(UNCOVERED)('%s with a title is asked under the shipped config', kind => {
+      expect(evaluateToolCall(SHIPPED, { kind, title: 'Fetch docs', rawInput: RAW }).action).toBe('ask');
+   });
+
+   it.each(TITLED)('[H] a rule or the default for %s still decides a call with a blank title', kind => {
+      const report = { kind, title: ' ', rawInput: RAW };
+      expect(evaluateToolCall(withDefault('ask', [{ kind, action: 'approve' }]), report).action)
+         .toBe('approve');
+      expect(evaluateToolCall(withDefault('approve'), report).action).toBe('approve');
+      const denied = evaluateToolCall(withDefault('ask', [{ kind, action: 'deny' }]), report);
+      expect(denied.action).toBe('deny');
+      expect(denied.reason).toBeUndefined();
+   });
+
+   it.each([
+      ['edit',    { paths: ['/repo/a.ts'] }],
+      ['delete',  { paths: ['/repo/a.ts'] }],
+      ['move',    { paths: ['/repo/a.ts', '/repo/b.ts'] }],
+      ['execute', { command: 'make build' }],
+   ] as Array<[ToolCallKind, object]>)('%s with a blank title is still asked', (kind, fields) => {
+      for (const title of BLANK) {
+         expect(evaluateToolCall(withDefault('ask'), { kind, title, ...fields }).action).toBe('ask');
+      }
+   });
+});
+
 describe('reads are approved by design (accepted residual risk)', () => {
    it('a read of a secret file is approved by the shipped config', () => {
       expect(evaluateToolCall(SHIPPED, { kind: 'read', title: 't', paths: ['/home/u/.ssh/id_rsa'] }).action)

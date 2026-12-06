@@ -1,16 +1,19 @@
 /**
  * The tool calls of a turn. Governance decides each call a driver reports: approve and deny map
  * straight through, and an ask goes to the user as a detail update followed by a permission
- * request. Anything that goes wrong denies. The service never answers an ask itself.
+ * request. Both name the call with a title the service makes, never one the agent wrote.
+ * Anything that goes wrong denies. The service never answers an ask itself.
  */
+import { lstat as fsLstat } from 'node:fs/promises';
 import { ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
 import { GovernanceEngine, askDetails } from '../../governance/engine.js';
 import { Decision } from '../../governance/types.js';
 import { Logger } from '../../shared/logger.js';
 import { AskDetails } from '../../shared/types.js';
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
-import { AskCard, Cards, Outcome, ownCard } from '../cards.js';
+import { AskCard, AskShown, Cards, Outcome, ownCard } from '../cards.js';
 import type { UpdateSink, UpdateSlot } from '../update-sink.js';
+import { Lstat, approvalLine, askTitle, usablePaths } from './ask-title.js';
 import type { ClientContext } from './index.js';
 import { Refused, RefusedOutcome, titleOf } from './refused.js';
 
@@ -30,14 +33,22 @@ const isRefused = (outcome: Outcome): outcome is Exclude<RefusedOutcome, 'turn_e
 /** Shown with the details when governance could not evaluate a report. */
 const GOVERNANCE_UNAVAILABLE_NOTE = 'governance could not evaluate this action';
 
-/** What the boundary needs to decide the tool calls of its turns. The counter of calls lives here. */
-export function createToolCalls({ governance, logger }: { governance: GovernanceEngine; logger: Logger }) {
+/**
+ * What the boundary needs to decide the tool calls of its turns. The counter of calls lives here.
+ * `lstat` tells an edit of a new file from one of an existing file; the file system's by default.
+ */
+export function createToolCalls(
+   { governance, logger, lstat = fsLstat }:
+   { governance: GovernanceEngine; logger: Logger; lstat?: Lstat },
+) {
    let callSeq = 0;
 
    /**
     * Ask: emit the detail `session/update` (the specifics: command, paths, diff, params, on
-    * the call's card) BEFORE the approval request, which names that card and is correlated
-    * by ACP session id. Returns `{ approved, answer }`. Anything
+    * the call's card), then the chat line that repeats the title, BEFORE the approval request,
+    * which names that card and is correlated by ACP session id. Either one not delivered means
+    * no request: the user is never asked about what they were not shown. Returns
+    * `{ approved, answer }`. Anything
     * but an explicit allow is not approved; an unrecognized answer is
     * reported as `invalid` so the caller can tell it from a user's rejection.
     * Denial or cancellation leave the session usable.
@@ -51,10 +62,13 @@ export function createToolCalls({ governance, logger }: { governance: Governance
    ): Promise<{ approved: boolean; answer: AskAnswer }> {
       const sent = await sendDetail(card.update);
       if (!sent) { throw new Error('the ask detail was not delivered'); }
+      if (undefined !== card.line && !await sendDetail(card.line)) {
+         throw new Error('the approval line was not delivered');
+      }
 
       const pending = cx.request(REQUEST_PERMISSION, {
          sessionId: target.sessionId,
-         ...(undefined !== card.toolCallId ? { toolCall: { toolCallId: card.toolCallId } } : {}),
+         ...(undefined !== card.toolCall ? { toolCall: card.toolCall } : {}),
          options: [
             { kind: 'allow_once',  name: 'Allow',  optionId: 'allow'  },
             { kind: 'reject_once', name: 'Reject', optionId: 'reject' },
@@ -85,6 +99,36 @@ export function createToolCalls({ governance, logger }: { governance: Governance
    }
 
    /**
+    * A call the abort ended: denied and logged, never shown to the user. Anything that ends a
+    * call, or an open ask, after the abort is part of the cancel.
+    */
+   function denyCancelled(
+      context: { sessionId: string; callId: number }, answeredBy: string, cause?: string,
+   ): Decided {
+      const outcome: Record<string, unknown> = {
+         ...context, action: 'deny', answeredBy, reason: 'cancelled',
+      };
+      if (undefined !== cause) { outcome.cause = cause; }
+      logger.info('governance_outcome', outcome);
+      return { decision: 'deny', outcome: 'cancelled' };
+   }
+
+   /**
+    * The title of an ask, or `undefined` when the turn is aborted first. The title waits for the
+    * file system, so the abort must not wait for it: a lookup that never returns holds nothing.
+    */
+   async function titleUnlessAborted(
+      report: ToolCallReport, signal: AbortSignal,
+   ): Promise<string | undefined> {
+      let stop!: () => void;
+      const aborted = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+      signal.addEventListener('abort', stop, { once: true });
+      if (signal.aborted) { stop(); }
+      try { return await Promise.race([askTitle(report, lstat), aborted]); }
+      finally { signal.removeEventListener('abort', stop); }
+   }
+
+   /**
     * Asks the user about one tool call and logs how it ended. A throw (the
     * detail update or the request failed) or an unrecognized answer denies,
     * logged; the IDE's error text is never logged.
@@ -96,22 +140,16 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       signal: AbortSignal,
       slot: UpdateSlot,
    ): Promise<Decided> {
-      // Anything that ends an open ask after the abort is part of the cancel.
-      const denyCancelled = (answeredBy: string, cause?: string): Decided => {
-         const outcome: Record<string, unknown> = { ...context, action: 'deny', answeredBy, reason: 'cancelled' };
-         if (undefined !== cause) { outcome.cause = cause; }
-         logger.info('governance_outcome', outcome);
-         return { decision: 'deny', outcome: 'cancelled' };
-      };
+      // After the abort nothing more is shown: the call ends as cancelled.
+      const send = (update: unknown) => signal.aborted ? Promise.resolve(false) : slot.send(update);
       let result: { approved: boolean; answer: AskAnswer };
       try {
          result = await askVia(
-            { sessionId: context.sessionId }, card, cx,
-            update => slot.send(update), () => slot.release(),
+            { sessionId: context.sessionId }, card, cx, send, () => slot.release(),
          );
       }
       catch {
-         if (signal.aborted) { return denyCancelled('cancel', 'ask_failed'); }
+         if (signal.aborted) { return denyCancelled(context, 'cancel', 'ask_failed'); }
          logger.warn('governance_outcome', {
             ...context, action: 'deny', answeredBy: 'failure', reason: 'ask_failed',
          });
@@ -119,7 +157,7 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       }
 
       if ('invalid' === result.answer) {
-         if (signal.aborted) { return denyCancelled('cancel', 'invalid_answer'); }
+         if (signal.aborted) { return denyCancelled(context, 'cancel', 'invalid_answer'); }
          logger.warn('governance_outcome', {
             ...context, action: 'deny', answeredBy: 'failure', reason: 'invalid_answer',
          });
@@ -127,7 +165,7 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       }
 
       // A late answer, Allow included, never becomes an approve.
-      if (signal.aborted) { return denyCancelled('user'); }
+      if (signal.aborted) { return denyCancelled(context, 'user'); }
 
       const outcome: Record<string, unknown> = {
          ...context, action: result.approved ? 'approve' : 'deny', answeredBy: 'user',
@@ -142,9 +180,9 @@ export function createToolCalls({ governance, logger }: { governance: Governance
 
    /**
     * Decides one tool call a driver reports, and says how its card shows it. Governance
-    * decides: approve and deny map straight through; an ask goes to the user. If governance
-    * itself fails the failure is logged and the call falls back to an ask
-    * (noting that governance could not evaluate it). Built per turn over that
+    * decides: approve and deny map straight through; an ask goes to the user, named by the
+    * service's title. If governance itself fails the failure is logged and the call falls back
+    * to an ask (noting that governance could not evaluate it). Built per turn over that
     * turn's session and context, so concurrent reports share no state.
     */
    async function decideToolCall(
@@ -158,12 +196,7 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       const context = { sessionId, callId: ++callSeq };
 
       // After the abort: no evaluation, no detail update, no approval request.
-      if (signal.aborted) {
-         logger.info('governance_outcome', {
-            ...context, action: 'deny', answeredBy: 'cancel', reason: 'cancelled',
-         });
-         return { decision: 'deny', outcome: 'cancelled' };
-      }
+      if (signal.aborted) { return denyCancelled(context, 'cancel'); }
 
       let decision: Decision;
       let note: string | undefined;
@@ -182,7 +215,16 @@ export function createToolCalls({ governance, logger }: { governance: Governance
       // The title is agent-supplied display text: shown, labelled, never a command.
       const specifics: AskDetails = { ...decision.details, kind: report.kind, agentTitle: report.title };
       if (undefined !== note) { specifics.note = note; }
-      return askForApproval(context, cards.askCard(report.id, specifics), cx, signal, slot);
+
+      // An abort during the lookup ends the call before anything is shown.
+      const title = await titleUnlessAborted(report, signal);
+      if (undefined === title || signal.aborted) { return denyCancelled(context, 'cancel'); }
+      const locations = usablePaths(report).map(path => ({ path }));
+      const shown: AskShown = {
+         kind: report.kind, title, ...(0 < locations.length ? { locations } : {}),
+      };
+      const card = { ...cards.askCard(report.id, specifics, shown), line: approvalLine(title) };
+      return askForApproval(context, card, cx, signal, slot);
    }
 
    /**

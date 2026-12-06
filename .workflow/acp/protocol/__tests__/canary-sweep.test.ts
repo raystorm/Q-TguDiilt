@@ -114,11 +114,20 @@ describe.each(ENDINGS)('the canary sweep: a turn that ends as %s', ending => {
       }
    });
 
-   it('[H] the diff and the raw input appear only in an ask detail', async () => {
+   it('[H] the diff and the raw input appear only in an ask: its detail and request', async () => {
       const { calls } = await runTurn(ending);
-      const elsewhere = JSON.stringify(calls.filter(call => !isAskDetail(call.params.update)));
+      const elsewhere = JSON.stringify(calls.filter(call =>
+         !isAskDetail(call.params.update) && 'session/request_permission' !== call.method));
       expect(elsewhere).not.toContain(CANARY.diff);
       expect(elsewhere).not.toContain(CANARY.raw);
+   });
+
+   it('[H] the approval line reaches the IDE only, and no log entry holds it or a title', async () => {
+      const { ide, logs } = await runTurn(ending);
+      expect(ide.includes('Approval needed')).toBe('denied-by-rule' !== ending);
+      expect(logs).not.toContain('Approval needed');
+      expect(logs).not.toContain('Run: touch');
+      expect(logs).not.toMatch(/(Create|Edit|Edit or create) \/repo\//);
    });
 
    it('the cards show the title, the command and the path; the text arrives once', async () => {

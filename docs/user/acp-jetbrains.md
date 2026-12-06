@@ -117,8 +117,9 @@ profile it names.
 
 - **You no longer review each handoff** before the next profile starts. Watch the chat.
 - **You can type the handoff yourself.** A prompt that holds `@handoff` or `/handoff` as a
-  whole word counts. The service then checks the handoff file and sends `@start`; it does not
-  look at the status file. After a stop, typing `@handoff to=<Profile>` makes the service start the
+  whole word counts. The service then runs the same checks as for a handoff it sent: no call
+  refused, the handoff file written, and the status file saying `complete`. It sends `@start`
+  when they pass. After a stop, typing `@handoff to=<Profile>` makes the service start the
   automated changeover process again.
 - **Approvals still come to you.** The service never answers an approval for you. It waits
   until you do.
@@ -181,10 +182,17 @@ text, each as a **card**.
   a command or file call, the command or the file paths. These are what
   governance checked, so you see them even if the agent's title says
   something else.
+- **When you are asked,** the service retitles the card before the request
+  with a title it makes (`Create /path`, `Run: <command>`; see "Approvals").
+  The agent's later titles for that call do not change it. IntelliJ did not
+  show that card in a live check: a file edit showed no card, and a shell
+  command showed IntelliJ's own terminal box.
 - **The outcome** is added to the end of the card's title once governance
   has finished with the call:
   - `approved by governance`: a rule approved it and you were not asked.
-  - `denied by governance`: a rule denied it. The card is marked failed.
+  - `denied by governance`: a rule denied it, or the call had too little to
+    judge (see "Missing information" in `acp-governance.md`). The card is
+    marked failed.
   - `allowed by you` or `rejected by you`: your answer to an approval
     request. A rejection marks the card failed.
   - `cancelled`: you stopped the turn, or the IDE cancelled the question.
@@ -218,9 +226,10 @@ where noted. You then type the next command.
   handoff turn was not approved: `<title>` (`<outcome>`). Run `@handoff to=<Target>` again."
   The service does not start the next profile after a handoff turn in which you rejected or
   cancelled a request, a rule denied a call, a request failed, or a call arrived after its turn
-  had ended. The title is the call's kind and its first file or its command. The outcome is
-  `denied` (a rule), `rejected`, `cancelled`, `errored` or `turn_ended`. If several calls were
-  not approved, the line names the first and adds "and N more". A call that was not approved
+  had ended. The title is the call's kind and its first file or its command, not the title the
+  approval request showed. The outcome is `denied` (a rule), `rejected`, `cancelled`, `errored`
+  or `turn_ended`. If several calls were not approved, the line names the first and adds "and
+  N more". A call that was not approved
   earlier, in the work before the handoff, does not count. With the shipped rules every write
   to the engine's own files is a request (see `acp-governance.md`), so a handoff turn asks
   several times. Answer Allow to each, or the service does not send `@start`. Before
@@ -274,16 +283,65 @@ For causes and fixes, see [Troubleshooting a workflow run](acp-troubleshooting.m
 
 ## Approvals
 
-When a step needs your approval, the service first shows you the
-**specifics** of the action — the command, file paths, and any tool
-parameters — and then presents the approval request. The specifics
-appear on the call's card, and text the agent writes meanwhile follows
-them.
+When a step needs your approval, the service shows you what you are
+approving in this order:
 
-The approval dialog in IntelliJ shows only **Allow** and **Reject**. It
-does not show the command or the paths, and it shows no diff. Read the
-call's card in the chat before you answer. There is no "always allow"
-option. This is by design: the service offers
+1. The **specifics** of the action (the command, file paths and any tool
+   parameters) go on the call's card, together with a title the service
+   makes.
+2. One line in the chat: `Approval needed: ` and the same title, in code
+   formatting.
+3. The approval request, which names the call with the same title, kind
+   and paths.
+
+Text the agent writes meanwhile follows the request.
+
+The title is made by the service from what governance checked, never from
+the agent's own title, so nothing the agent writes can pose as the action:
+
+- **A file edit:** `Create <path>`, `Edit <path>` or `Edit or create <path>`.
+  The service looks the path up in the file system (`lstat`) when it asks
+  you: a path that does not exist is Create, one that does is Edit, and
+  anything else (a relative path, a lookup error) is Edit or create. It
+  never reads the file.
+- **Several paths:** the verb once with a count, `Edit 3 paths: /a; /b; /c`.
+- **A delete:** `Delete <path>`. **A move:** `Move: <path>, <path>`; the
+  order does not say which way.
+- **A shell command:** `Run: <command>`, the whole command, not cut.
+- **A fetch, read, search, think or other tool:** the agent's own
+  description, quoted and labelled, for example
+  `Fetch (agent's description: "...")`. Nothing else says what such a call
+  does, so one with no title is denied and not asked (see "Missing
+  information" in the [governance guide](acp-governance.md)).
+- After a governance failure the report may hold no paths, command or
+  description. The title then ends in `(no details given)` or
+  `(no description given)`.
+
+The chat line is service text. A line break in a command shows as `\n`,
+and a backtick in a command cannot end the code formatting early, so a
+command cannot start a second `Approval needed:` line. A long command
+wraps.
+
+**What IntelliJ shows.** For a file edit the dialog shows only **Allow**
+and **Reject**. The `Approval needed:` line is the only place that names
+the file and the path. IntelliJ draws the dialog at the call's card, above
+the line, so read the line below the dialog before you answer. For a shell
+command IntelliJ shows its own terminal box with the full command, and the
+line below it repeats the command. The dialog shows no diff and no reason.
+Kiro used on its own, without this service, sometimes shows a file name
+and a diff button in its edit dialog. Through the service it shows neither.
+
+**The log.** The line, the title, the command and the paths reach the chat
+only. No log entry holds them beyond what governance logged before, which
+is a command cut short. A search of `acp.log` for `Approval needed` can
+still match a command that contained those words.
+
+**What this does not prove.** The request shows what you are approving. It
+does not prove that only approved calls run: when a call runs with no
+request, the service logs a `governance_unrequested` warning and cannot
+stop the call.
+
+There is no "always allow" option. This is by design: the service offers
 `allow_once` and `reject_once` only, so each approval applies to that
 one action only. To stop being asked for an action, configure a governance
 rule in `~/.jetbrains/acp.json` or the project's governance config to

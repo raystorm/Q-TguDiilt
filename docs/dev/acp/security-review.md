@@ -90,9 +90,11 @@ shell rejects them or runs something harmless.
 
 ### Related engine change
 
-A report that would be asked about but has nothing to show (no command,
-usable paths, diff or raw input, and a blank title) is now denied with
-reason `missing_details`. An ask nobody can judge is not an ask.
+A `fetch`, `other`, `think`, `read` or `search` report that would be asked
+about but has a blank title is denied with reason `missing_details`. For
+these kinds the title is the only statement of what the call does; paths
+and raw input say what it touches. An ask nobody can judge is not an ask.
+The reason first covered only a report with nothing at all to show.
 
 ## Accepted
 

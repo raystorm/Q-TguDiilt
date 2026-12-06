@@ -3,7 +3,7 @@ import { call, gate, say } from '../../drivers/__tests__/fake-governed-driver.js
 import { TurnInProgressError } from '../errors.js';
 import { UPDATE_FAILED_EVENT } from '../update-sink.js';
 import {
-   type LogEntry, SESSION, agentSays, allow, begin, createCx, createDriverSpy,
+   type LogEntry, SESSION, agentSays, allow, approvalText, begin, createCx, createDriverSpy,
    createScriptedDriver, deferred, editReport, eventsOf, flush, makeAgent, newSessionArgs,
    oneDriverCatalog, overRealCore, plain, readReport, requestsOf, startTurn, textParam,
    namedTrace, textsIn, throws, traceOf, wait, watch,
@@ -142,8 +142,10 @@ describe('streaming: order, flush and failure', () => {
       expect(traceOf(cx)).toEqual(['text:a']);
       releaseFirst();
       await vi.waitFor(() =>
-         expect(namedTrace(cx, ['c1']))
-            .toEqual(['text:a', 'card:c1', 'detail:c1', 'request:c1', 'text:b']));
+         expect(namedTrace(cx, ['c1'])).toEqual([
+            'text:a', 'card:c1', 'detail:c1', `text:${approvalText('Create /repo/a.ts')}`,
+            'request:c1', 'text:b',
+         ]));
       answer.resolve({ outcome: allow });
       await expect(decision).resolves.toBe('approve');
       scripted.release('w');
@@ -291,7 +293,8 @@ describe('streaming: order, flush and failure', () => {
       const decision = onToolCall?.(editReport);
       await vi.waitFor(() => expect(requestsOf(cx)).toHaveLength(1));
       onUpdate?.({ type: 'text', text: 'later' });
-      await vi.waitFor(() => expect(textsIn(cx)).toEqual(['later']));
+      await vi.waitFor(() =>
+         expect(textsIn(cx)).toEqual([approvalText('Create /repo/a.ts'), 'later']));
       answer.resolve({ outcome: allow });
       await decision;
       scripted.release('w');

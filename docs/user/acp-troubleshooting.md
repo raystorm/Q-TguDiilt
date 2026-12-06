@@ -51,9 +51,11 @@ are the same: open the file and read `## To`, then type `@send to=<Profile>` aga
 
 The service sends `@start` after a handoff turn, and `@receive` after a send turn, only when
 every tool call of that turn was approved. The line names the first call that was not, as its
-kind and its first file or its command, and its outcome:
+kind and its first file or its command, and its outcome. This is not the title the approval
+request showed (`Edit /path`, `Run: <command>`):
 
-- `denied`: a governance rule denied it.
+- `denied`: governance denied it, by a rule or because the call had too little to judge (see
+  "Missing information" in `acp-governance.md`).
 - `rejected`: you rejected the request.
 - `cancelled`: you cancelled the request, or the IDE did.
 - `errored`: the request failed, or the answer was not understood.

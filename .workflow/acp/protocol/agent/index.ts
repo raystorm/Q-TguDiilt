@@ -23,6 +23,7 @@ import { redact } from '../../shared/redact.js';
 import type { PromptRequest, ContentBlock, NewSessionRequest } from '@agentclientprotocol/sdk';
 import { TurnInProgressError, boundaryErrorKind } from '../errors.js';
 import { UpdateSink, createUpdateSink } from '../update-sink.js';
+import { Lstat } from './ask-title.js';
 import { LoopState, paragraph, stopLine } from './loop-stops.js';
 import { SESSION_UPDATE, createToolCalls } from './tool-calls.js';
 import { textUpdate, createTurnRunner } from './turn.js';
@@ -52,6 +53,8 @@ export interface AgentDeps {
    profileNames:    ProfileNames;
    /** Where the changeover files are read from. Default: the working directory of the process. */
    workDir?:        string;
+   /** Tells an edit of a new file from an existing one. Default: the file system's `lstat`. */
+   lstat?:          Lstat;
    protocolVersion: number;
 }
 
@@ -71,7 +74,9 @@ export function createAgent(deps: AgentDeps) {
    const workDir = deps.workDir ?? process.cwd();
    let sessionSeq = 0;
    let initialized = false;
-   const { ask, handleToolCall, denyAfterTurn } = createToolCalls({ governance, logger });
+   const { ask, handleToolCall, denyAfterTurn } = createToolCalls({
+      governance, logger, lstat: deps.lstat,
+   });
    const runTurn = createTurnRunner({ logger, handleToolCall, denyAfterTurn });
    const { applyActivation, governedDriver, releaseDriverSession } = createActivation({
       catalog, resolver, logger, profileNames, workDir,

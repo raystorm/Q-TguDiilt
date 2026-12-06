@@ -142,16 +142,22 @@ before the general one:
 - **approve** — the action runs immediately, no prompt.
 - **deny** — the action is blocked; it never runs.
 - **ask** — the specifics are shown first (the exact command, every
-  file path, the full diff, and the request details the agent sent),
-  then you are asked to approve or reject. The agent's own description
-  of the action is shown too, labelled as the agent's text.
+  file path, the diff when the agent sent one, and the request details
+  the agent sent), then a chat line names the action, then you are asked
+  to approve or reject. The title in that line and in the request is made
+  by the service, for example `Edit /path` or `Run: <command>`. The
+  agent's own description is never the title. It stays in the request
+  details, labelled as the agent's text, and the title of a fetch, read,
+  search, think or other-tool call quotes it. IntelliJ's dialog does not
+  show the diff or the details; see "Approvals" in `acp-jetbrains.md`.
 
 Allowing an ask applies to that one action only; the same action asks
 again next time.
 
 Rejecting, cancelling, an error from the IDE, an unrecognized answer or
 a lost connection all deny. There is no timeout and no retry. If the
-specifics cannot be shown, you are not asked and the action is denied.
+specifics or the chat line cannot be shown, you are not asked and the
+action is denied.
 If governance cannot evaluate an action, it asks you (noting that) and
 denies if asking fails.
 
@@ -210,10 +216,13 @@ An `execute` with no command (or a blank one), or an `edit`, `delete` or
 denied without asking — even under `default: approve`. That is a defect
 in the driver, not something you can judge. The log records the reason.
 
-A request that would be asked about but has nothing to show (no command,
-no usable paths, no diff, no request details, and a blank title) is
-denied too, for the same reason. A title alone is still asked about, for
-example a mode switch.
+A `fetch`, `other`, `think`, `read` or `search` call that would be asked
+about but has a blank title (empty, or only white space) is denied too,
+with the reason `missing_details`, whatever paths or request details it
+carries. For these kinds the title is the only statement of what the call
+does. A rule or the default that approves or denies such a call still
+decides first. A title alone is still asked about, for example a mode
+switch.
 
 ## What is never trusted
 
@@ -309,9 +318,11 @@ not affected.
 Every decision is logged with its kind, matched rule and action. Shell
 commands are redacted; file paths are logged as given, each cut at 500
 characters. A result that governance forced carries a reason:
-`missing_command`, `missing_paths`, `missing_details` or
+`missing_command`, `missing_paths`, `missing_details` (a `fetch`,
+`other`, `think`, `read` or `search` call with no title) or
 `parent_segment`. Diffs, raw requests and the agent's title are never
-logged.
+logged. The approval title and the chat line are not logged either;
+only the command and the paths above are.
 
 ## Troubleshooting
 
@@ -331,6 +342,8 @@ logged.
   a `..` segment.
 - **An edit is denied without asking** — the report had no paths (or a
   command had none); check the logged reason.
+- **A fetch or other tool call is denied without asking** — it had no
+  title; the logged reason is `missing_details`.
 - **An expected auto-approve command asks instead** — it likely
   contains an unquoted newline, a `#`, or something that can't be
   safely parsed; this is fail-closed by design.

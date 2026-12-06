@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import { createAgent } from '../agent/index.js';
+import type { Lstat } from '../agent/ask-title.js';
 import { rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -250,6 +251,41 @@ export async function startTurn(agent: ReturnType<typeof makeAgent>['agent'], cx
    return { sessionId: s.sessionId, turn };
 }
 
+/** The failure the file system gives for `code`, such as `ENOENT` or `EACCES`. */
+export const fsError = (code: string) => Object.assign(new Error(code), { code });
+
+/** The `lstat` of every test: no path exists, so no test depends on the real file system. */
+const notFound: Lstat = () => Promise.reject(fsError('ENOENT'));
+
+/**
+ * A fake `lstat` that answers each path from `answers`: `found`, or the error code to fail with.
+ * A path that is not listed is not found. `asked` holds every path it was called with, in order.
+ */
+export function lstatOf(answers: Record<string, string> = {})
+{
+   const asked: string[] = [];
+   const lstat: Lstat = path => {
+      asked.push(path);
+      const answer = answers[path] ?? 'ENOENT';
+      return 'found' === answer ? Promise.resolve({}) : Promise.reject(fsError(answer));
+   };
+   return { lstat, asked };
+}
+
+/** A fake `lstat` that gives `answer` for every path, but only once `release` is called. */
+export function lstatHeld(answer = 'ENOENT')
+{
+   const hold  = deferred();
+   const asked: string[] = [];
+   const lstat: Lstat = async path => {
+      asked.push(path);
+      await hold.promise;
+      if ('found' !== answer) { throw fsError(answer); }
+      return {};
+   };
+   return { lstat, asked, release: () => hold.resolve() };
+}
+
 export function makeAgent(overrides: any = {})
 {
    const driver       = overrides.driver       ?? createDriverSpy();
@@ -265,9 +301,11 @@ export function makeAgent(overrides: any = {})
    const profileNames = overrides.profileNames ?? parseProfileNames(PROFILE_FIXTURE, 'fixture');
    // Default: a folder that does not exist, so no changeover file is ever found.
    const workDir = overrides.workDir ?? join(tmpdir(), 'acp-test-no-work-dir');
+   // Default: no path exists. A key given as `undefined` keeps the real `lstat`.
+   const lstat = Object.hasOwn(overrides, 'lstat') ? overrides.lstat : notFound;
    const agent = createAgent({
       catalog, resolver, sessionStore, logger, governance, profileNames,
-      workDir, protocolVersion: PROTOCOL_VERSION,
+      workDir, lstat, protocolVersion: PROTOCOL_VERSION,
    });
    // Most tests operate on an initialized boundary. `initialize` flips the
    // internal flag synchronously (before its first await), so the guard tests
@@ -813,6 +851,13 @@ export const denials: Array<[string, () => Cx, Record<string, unknown>]> = [
 
 export const textsIn = (cx: Cx) =>
    traceOf(cx).filter(entry => entry.startsWith('text:')).map(entry => entry.slice(5));
+
+/** The chat line before an approval request, for a title with no backtick and no line break. */
+export const approvalText = (title: string) => `\n\nApproval needed: \`${title}\`\n\n`;
+
+/** The approval lines the client was sent, in order. */
+export const approvalLinesIn = (cx: Cx) =>
+   textsIn(cx).filter(text => text.trim().startsWith('Approval needed:'));
 
 /** Opens a session over `driver` and starts its turn without awaiting it. */
 export async function begin(
