@@ -13,7 +13,7 @@ import { DriverNotInCatalogError } from '../../drivers/errors.js';
 import type { DriverCatalog } from '../../drivers/driver-catalog.js';
 import {
    gateToolCall,
-   type DriverResult, type ExecuteOptions, type ToolCallDecision, type ToolCallOutcome,
+   type DiffBlock, type DriverResult, type ExecuteOptions, type ToolCallDecision, type ToolCallOutcome,
    type ToolCallReport, type TurnEnd, type TurnUpdate,
 } from '../../drivers/governed-driver.js';
 import type { DispatchResult, DispatchSubstitution } from '../../modelResolver/types.js';
@@ -984,3 +984,24 @@ export const refusals: Array<[string, { rules: GovernanceRule[]; client: () => C
    ['cancelled', { rules: [], client: () => createCx({ permission: { outcome: 'cancelled' } }) }],
    ['errored',   { rules: [], client: () => createCx({ respond: () => undefined }) }],
 ];
+
+
+/** An edit report of `/repo/new.ts` that carries `diffBlocks`; `extra` replaces any of its fields. */
+export const editWith = (diffBlocks: DiffBlock[], extra: Partial<ToolCallReport> = {}): ToolCallReport => ({
+   kind: 'edit', title: 'Edit a.ts', paths: ['/repo/new.ts'], diffBlocks, ...extra,
+});
+
+/** Runs a turn that asks about `report` as the call `c1`; returns what the client was sent. */
+export async function askedAbout(report: ToolCallReport, options: Record<string, unknown> = {}) {
+   const made = await runTurn([{ id: 'c1', ...report }], options);
+   return {
+      ...made,
+      request: requestsOf(made.cx)[0].params.toolCall,
+      detail:  detailsOf(made.cx)[0].params.update,
+   };
+}
+
+/** Whether an update is the chat line that comes before an approval request. */
+export const isApprovalLine = (update: any): boolean =>
+   'agent_message_chunk' === update?.sessionUpdate && 'string' === typeof update.content?.text
+   && update.content.text.trim().startsWith('Approval needed:');

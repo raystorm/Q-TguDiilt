@@ -237,7 +237,7 @@ async function answerPermission(
    const { active } = proc.turn;
    if (proc.dead || undefined === active || active.aborted) { return cancelledAnswer(); }
 
-   const report  = proc.turn.calls.report(params.toolCall);
+   const report  = proc.turn.calls.report(params.toolCall, params._meta);
    const outcome: ToolCallOutcome = { report, decision: 'deny' };
    active.outcomes.push(outcome);
    const gated = await Promise.race([
@@ -411,7 +411,9 @@ export function createAcpDriver(deps: AcpDriverDeps): Driver {
       const failed = new Promise<never>((_, rej) => { reject = rej; });
       failed.catch(() => undefined);
 
-      const turn: Turn = { text: '', calls: createToolCallTable(), active: undefined };
+      const turn: Turn = {
+         text: '', calls: createToolCallTable(policy?.diffBlocksOf?.bind(policy)), active: undefined,
+      };
       const state: ProcState = {
          handle, turn, sessionId: '', model: undefined, options: [], unsafeOn: [], warnings: [],
          stderr, dead: false, failed, reject, exit: undefined, reported: false,

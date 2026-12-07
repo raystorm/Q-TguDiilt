@@ -1,11 +1,12 @@
 /**
  * The tool calls of a turn. Governance decides each call a driver reports: approve and deny map
  * straight through, and an ask goes to the user as a detail update followed by a permission
- * request. Both name the call with a title the service makes, never one the agent wrote.
- * Anything that goes wrong denies. The service never answers an ask itself.
+ * request. Both name the call with a title the service makes, never one the agent wrote. An ask
+ * for an edit also carries the diff the driver reported, in the detail, the request and the chat
+ * line. Anything that goes wrong denies. The service never answers an ask itself.
  */
 import { lstat as fsLstat } from 'node:fs/promises';
-import { ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
+import { DiffBlock, ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
 import { GovernanceEngine, askDetails } from '../../governance/engine.js';
 import { Decision } from '../../governance/types.js';
 import { Logger } from '../../shared/logger.js';
@@ -13,7 +14,8 @@ import { AskDetails } from '../../shared/types.js';
 import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { AskCard, AskShown, Cards, Outcome, ownCard } from '../cards.js';
 import type { UpdateSink, UpdateSlot } from '../update-sink.js';
-import { Lstat, approvalLine, askTitle, usablePaths } from './ask-title.js';
+import { askContent, sendableBlocks } from './ask-diff.js';
+import { Lstat, approvalLine, askTitle, onceLookup, usablePaths } from './ask-title.js';
 import type { ClientContext } from './index.js';
 import { Refused, RefusedOutcome, titleOf } from './refused.js';
 
@@ -45,8 +47,8 @@ export function createToolCalls(
 
    /**
     * Ask: emit the detail `session/update` (the specifics: command, paths, diff, params, on
-    * the call's card), then the chat line that repeats the title, BEFORE the approval request,
-    * which names that card and is correlated by ACP session id. Either one not delivered means
+    * the call's card), then the chat line that repeats the title and shows the diff, BEFORE the
+    * approval request, which names that card and is correlated by ACP session id. Either one not delivered means
     * no request: the user is never asked about what they were not shown. Returns
     * `{ approved, answer }`. Anything
     * but an explicit allow is not approved; an unrecognized answer is
@@ -114,17 +116,22 @@ export function createToolCalls(
    }
 
    /**
-    * The title of an ask, or `undefined` when the turn is aborted first. The title waits for the
-    * file system, so the abort must not wait for it: a lookup that never returns holds nothing.
+    * The title of an ask and the diff blocks it sends, or `undefined` when the turn is aborted
+    * first. Both wait for the file system, so the abort must not wait for either: a lookup that
+    * never returns holds nothing. One lookup per path serves the title and the blocks.
     */
-   async function titleUnlessAborted(
+   async function shownUnlessAborted(
       report: ToolCallReport, signal: AbortSignal,
-   ): Promise<string | undefined> {
+   ): Promise<{ title: string; blocks: DiffBlock[] } | undefined> {
       let stop!: () => void;
       const aborted = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
       signal.addEventListener('abort', stop, { once: true });
       if (signal.aborted) { stop(); }
-      try { return await Promise.race([askTitle(report, lstat), aborted]); }
+      const once = onceLookup(lstat);
+      // The title looks its paths up first, then the blocks look up theirs.
+      const made = Promise.all([askTitle(report, once), sendableBlocks(report, once)])
+         .then(([title, blocks]) => ({ title, blocks }));
+      try { return await Promise.race([made, aborted]); }
       finally { signal.removeEventListener('abort', stop); }
    }
 
@@ -217,13 +224,16 @@ export function createToolCalls(
       if (undefined !== note) { specifics.note = note; }
 
       // An abort during the lookup ends the call before anything is shown.
-      const title = await titleUnlessAborted(report, signal);
-      if (undefined === title || signal.aborted) { return denyCancelled(context, 'cancel'); }
+      const made = await shownUnlessAborted(report, signal);
+      if (undefined === made || signal.aborted) { return denyCancelled(context, 'cancel'); }
+      const { title, blocks } = made;
       const locations = usablePaths(report).map(path => ({ path }));
+      const content   = askContent(report, blocks);
       const shown: AskShown = {
          kind: report.kind, title, ...(0 < locations.length ? { locations } : {}),
+         ...(undefined !== content ? { content } : {}),
       };
-      const card = { ...cards.askCard(report.id, specifics, shown), line: approvalLine(title) };
+      const card = { ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, blocks) };
       return askForApproval(context, card, cx, signal, slot);
    }
 

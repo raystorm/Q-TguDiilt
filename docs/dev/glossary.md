@@ -713,9 +713,10 @@ and their own stop reason.
 Card
 : How the chat shows one Tool Call: a `tool_call` the IDE keeps updating.  
 Shows the kind, the title, the status, and the command or paths. The title is
-the agent's until the call is asked, and the service's from then on. Never a
-diff or other raw input. Its title ends with the Outcome once governance has
-finished with the call, and an Ask puts its specifics on it.
+the agent's until the call is asked, and the service's from then on. Never
+other raw input, and a diff only from an Ask. Its title ends with the Outcome
+once governance has finished with the call, and an Ask puts its specifics on
+it, with the diff of an edit when there is one.
 
 Outcome
 : How governance finished with a Tool Call, shown at the end of its Card's

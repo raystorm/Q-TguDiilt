@@ -142,14 +142,15 @@ before the general one:
 - **approve** — the action runs immediately, no prompt.
 - **deny** — the action is blocked; it never runs.
 - **ask** — the specifics are shown first (the exact command, every
-  file path, the diff when the agent sent one, and the request details
+  file path, the diff when there is one, and the request details
   the agent sent), then a chat line names the action, then you are asked
   to approve or reject. The title in that line and in the request is made
   by the service, for example `Edit /path` or `Run: <command>`. The
   agent's own description is never the title. It stays in the request
   details, labelled as the agent's text, and the title of a fetch, read,
   search, think or other-tool call quotes it. IntelliJ's dialog does not
-  show the diff or the details; see "Approvals" in `acp-jetbrains.md`.
+  show the details, and it can show the diff of an edit only when the
+  request carries one; see "Approvals" in `acp-jetbrains.md`.
 
 Allowing an ask applies to that one action only; the same action asks
 again next time.

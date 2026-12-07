@@ -1,5 +1,6 @@
 import type { GovernanceConfig } from '../../../governance/types.js';
-import type { ToolCallDecision, ToolCallReport } from '../../governed-driver.js';
+import type { Driver, ToolCallDecision, ToolCallReport } from '../../governed-driver.js';
+import type { AcpPolicy } from '../types.js';
 import { flush, makeDriver, type FakeAgent } from './acp-driver.helpers.js';
 
 export const SESSION = 'agent-sess-1';
@@ -12,6 +13,9 @@ export const picked    = (optionId: string) => ({ outcome: 'selected', optionId 
 
 /** Governance with nothing configured: everything a report allows is approved. */
 export const APPROVE_BY_DEFAULT: GovernanceConfig = { rules: [], default: 'approve' };
+
+/** Governance with nothing configured, asking about everything a report allows. */
+export const ASK_BY_DEFAULT: GovernanceConfig = { rules: [], default: 'ask' };
 
 export type Decide = (report: ToolCallReport) => Promise<ToolCallDecision>;
 export const approve: Decide = async () => 'approve';
@@ -26,8 +30,8 @@ export interface Script {
    call:    (fields: object) => Promise<void>;
    /** Sends a `tool_call_update` notification. */
    update:  (fields: object) => Promise<void>;
-   /** Sends a permission request; resolves with the client's response. */
-   ask:     (toolCall: object, options?: object[]) => Promise<any>;
+   /** Sends a permission request, with `meta` as its own `_meta` when given; resolves with the response. */
+   ask:     (toolCall: object, options?: object[], meta?: unknown) => Promise<any>;
 }
 
 export function scriptFor(agent: FakeAgent, reports: ToolCallReport[]): Script {
@@ -37,19 +41,21 @@ export function scriptFor(agent: FakeAgent, reports: ToolCallReport[]): Script {
       reports,
       call:   fields => notify({ sessionUpdate: 'tool_call', title: '', ...fields }),
       update: fields => notify({ sessionUpdate: 'tool_call_update', ...fields }),
-      ask:    (toolCall, options = [ALLOW, REJECT]) =>
-         agent.request('session/request_permission', { sessionId: SESSION, toolCall, options }),
+      ask:    (toolCall, options = [ALLOW, REJECT], meta) =>
+         agent.request('session/request_permission', {
+            sessionId: SESSION, toolCall, options, ...(undefined === meta ? {} : { _meta: meta }),
+         }),
    };
 }
 
 /**
- * Runs one turn in which the agent does `script`. `decide` answers every request
- * the handler is asked about (null: no handler at all). Returns what the
- * handler saw and whatever the script returned.
+ * Runs one turn on `driver`, in which its `agent` does `script`. `decide` answers every request
+ * the handler is asked about (null: no handler at all). Returns what the handler saw and
+ * whatever the script returned.
  */
-export async function runTurn(script: (s: Script) => Promise<unknown>, decide: Decide | null = approve) {
-   const { driver, agents, logger } = makeDriver();
-   const agent   = agents[0];
+export async function playTurn(
+   driver: Driver, agent: FakeAgent, script: (s: Script) => Promise<unknown>, decide: Decide | null = approve,
+) {
    const reports: ToolCallReport[] = [];
    let scripted: any;
    agent.respond('session/prompt', async () => {
@@ -61,7 +67,16 @@ export async function runTurn(script: (s: Script) => Promise<unknown>, decide: D
       ? undefined
       : (report: ToolCallReport) => { reports.push(report); return decide(report); };
    const result = await driver.execute('go', undefined === onToolCall ? {} : { onToolCall });
-   return { result, reports, scripted, logger, agent };
+   return { result, reports, scripted };
+}
+
+/** Runs one turn on a fresh core driver, which has `policy` when given. */
+export async function runTurn(
+   script: (s: Script) => Promise<unknown>, decide: Decide | null = approve, policy?: AcpPolicy,
+) {
+   const { driver, agents, logger } = makeDriver(1, undefined, policy);
+   const agent = agents[0];
+   return { ...(await playTurn(driver, agent, script, decide)), logger, agent };
 }
 
 export const unrequested = (logger: ReturnType<typeof makeDriver>['logger']) =>

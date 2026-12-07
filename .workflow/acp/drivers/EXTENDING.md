@@ -47,6 +47,13 @@ interface ToolCallReport {
    paths?:    string[];
    diff?:     string;
    rawInput?: unknown;
+   diffBlocks?: DiffBlock[];   // display only: the change, file by file
+}
+
+interface DiffBlock {
+   path:    string;
+   oldText: string | null;   // null when there is no old text, as for a new file
+   newText: string;
 }
 
 type ToolCallDecision = 'approve' | 'deny';
@@ -82,7 +89,13 @@ type TurnEnd = 'completed' | 'output_limit' | 'request_limit' | 'refused';
 - `ToolCallDecision` has no `'ask'`: any question to the user is resolved
   before the decision reaches the driver
 - `ToolCallReport` carries no protocol types: `kind` and `title` always;
-  `command`, `paths`, `diff`, and `rawInput` when applicable
+  `command`, `paths`, `diff`, `rawInput` and `diffBlocks` when applicable
+- `diffBlocks` is for display only. A driver that knows an edit's change
+  file by file puts it there: one block per file, with the new text and
+  the old text, or `null` when there is none (a new file). Governance
+  reads `diff` and `paths`, never the blocks. The key is left out when
+  there are none. The service shows the blocks to the user when it asks
+  about an edit
 - The driver MUST declare `supportsToolCallGovernance: true`.
   `declaresToolCallGovernance(driver)` is true only for an exact `true`
 - `signal` is passed per `execute` call, never at driver construction.

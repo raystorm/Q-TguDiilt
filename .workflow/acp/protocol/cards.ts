@@ -6,8 +6,10 @@
  * base is the agent's last title until the call is asked; from then on it is the title the ask
  * showed, and the agent's titles no longer reach the card. A card shows only what identifies the
  * call (kind, title, status, paths, the command), never a diff, other raw input or content; the
- * one exception is the detail an ask sends, which carries the specifics.
+ * one exception is the detail an ask sends, which carries the specifics and, when the ask has a
+ * diff to send, the content. The outcome update carries no content.
  */
+import type { ToolCallContent } from '@agentclientprotocol/sdk';
 import type { ToolCallKind, ToolCallReport, TurnUpdate } from '../drivers/governed-driver.js';
 import type { AskDetails } from '../shared/types.js';
 
@@ -34,11 +36,12 @@ const ASK_TITLE = 'Requested action';
 
 type CallUpdate = Extract<TurnUpdate, { type: 'tool_call' }>;
 
-/** What an ask shows of the call: the title the service made, the kind and every path. */
+/** What an ask shows of the call: the title the service made, the kind, every path, the diff. */
 export interface AskShown {
    kind:       ToolCallKind;
    title:      string;
    locations?: Array<{ path: string }>;
+   content?:   ToolCallContent[];
 }
 
 /** The fields the detail update and the approval request both carry. */
@@ -49,8 +52,8 @@ export interface AskToolCall extends AskShown {
 
 /**
  * What an ask sends before its request: the update that carries the specifics, its card, the
- * `toolCall` the request names it with, and the chat line that repeats the title. An ask outside
- * a turn has no `toolCall` and no line.
+ * `toolCall` the request names it with, and the chat line that repeats the title and shows the
+ * diff. An ask outside a turn has no `toolCall` and no line.
  */
 export interface AskCard {
    update:      unknown;

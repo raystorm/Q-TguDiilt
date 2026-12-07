@@ -9,7 +9,7 @@ import { NEVER } from '../../drivers/acp-driver-core/__tests__/fake-acp-agent.js
 import { SESSION, scriptFor } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
 import { createGovernanceEngine } from '../../governance/engine.js';
 import {
-   createCx, createLogger, isAskDetail, makeAgent, newSessionArgs, reject, requestsOf, textParam,
+   createCx, createLogger, isApprovalLine, isAskDetail, makeAgent, newSessionArgs, reject, requestsOf, textParam,
 } from './agent.helpers.js';
 
 const CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'governance', 'config.yaml');
@@ -114,13 +114,19 @@ describe.each(ENDINGS)('the canary sweep: a turn that ends as %s', ending => {
       }
    });
 
-   it('[H] the diff and the raw input appear only in an ask: its detail and request', async () => {
-      const { calls } = await runTurn(ending);
-      const elsewhere = JSON.stringify(calls.filter(call =>
-         !isAskDetail(call.params.update) && 'session/request_permission' !== call.method));
-      expect(elsewhere).not.toContain(CANARY.diff);
-      expect(elsewhere).not.toContain(CANARY.raw);
-   });
+   it(
+      '[H] the diff appears only in an ask: detail, request, chat line; the raw input: detail, request',
+      async () => {
+         const { calls } = await runTurn(ending);
+         const elsewhere = JSON.stringify(calls.filter(call =>
+            !isAskDetail(call.params.update) && 'session/request_permission' !== call.method
+            && !isApprovalLine(call.params.update)));
+         expect(elsewhere).not.toContain(CANARY.diff);
+         expect(elsewhere).not.toContain(CANARY.raw);
+         const lines = JSON.stringify(calls.filter(call => isApprovalLine(call.params.update)));
+         expect(lines).not.toContain(CANARY.raw);
+      },
+   );
 
    it('[H] the approval line reaches the IDE only, and no log entry holds it or a title', async () => {
       const { ide, logs } = await runTurn(ending);

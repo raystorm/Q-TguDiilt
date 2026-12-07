@@ -41,14 +41,20 @@ export type Connect = (spec: LaunchSpec) => Promise<AgentHandle>;
 
 /**
  * What differs between agents besides the launch command line: checks on what
- * the agent reports. Each returns the reason to refuse the agent, or nothing.
- * A refusal ends the process before the next step (`verifyInitialize` before
- * `session/new`, `verifySession` before the prompt). The reason is the error
- * message the user sees, so it says what to do.
+ * the agent reports, and a mapping that is display only. Each check returns the
+ * reason to refuse the agent, or nothing. A refusal ends the process before the
+ * next step (`verifyInitialize` before `session/new`, `verifySession` before the
+ * prompt). The reason is the error message the user sees, so it says what to do.
  */
 export interface AcpPolicy {
    verifyInitialize?(response: InitializeResponse): string | undefined;
    verifySession?(response: NewSessionResponse): string | undefined;
+   /**
+    * Display only: the diff blocks of a call whose agent sent none, made from the call's raw input
+    * and the permission request's top-level `_meta`. The core checks what it returns and never lets
+    * it change what governance decides. It may return anything; a throw means no blocks.
+    */
+   diffBlocksOf?(rawInput: unknown, meta: unknown): unknown;
 }
 
 /**

@@ -205,7 +205,10 @@ for one turn and drops it when the turn ends, so nothing crosses turns.
   paths (as locations). That is what governance matched, so a title that
   says something else cannot hide it. A card never carries a diff, other
   raw input or content blocks. The one exception is the detail update of
-  an ask (see "Ask flow"), which carries the specifics as `rawInput`.
+  an ask (see "Ask flow"), which carries the specifics as `rawInput` and,
+  for an edit with a diff to send, `content`. A card carries content only
+  from an ask: the first card, every stream update and the outcome update
+  carry none.
 - **The title base.** The card keeps a title base, the text the outcome
   follows. Until the call is asked it is the agent's last title. The ask
   sets it to the title the service made (`Create /path`, `Run: <command>`)
@@ -756,19 +759,21 @@ order**. The service names the call in all of them with a title it makes
    becomes the card's title base. For a report with no id it is a
    `tool_call` of its own, with an id the service makes
    (`status: 'pending'`); that card gets no outcome, and a report with no
-   id that a rule decides gets no card.
+   id that a rule decides gets no card. The detail update of an edit with
+   diff blocks to send also carries `content` (see "The diff").
 2. One chat line, as a paragraph of its own: `Approval needed: ` and the
    title in a markdown code span (`approvalLine`). Each line break in the
    title is shown as the two characters `\n`, and the fence is one
    backtick longer than the longest run of backticks in the title, so a
-   command cannot start a second line or close the span.
+   command cannot start a second line or close the span. For an edit with
+   diff blocks to send, each block follows the title (see "The chat line").
 3. The approval request (`session/request_permission`) with allow/reject
    options. Its `toolCall` holds the same fields as the detail update
-   (`toolCallId`, `kind`, `title`, `locations`, `rawInput`), so the IDE
-   shows the same thing whichever message it renders. The exported
-   `ask()` helper (an ask with no tool call) sends a card of its own,
-   titled with the command or `Requested action`, no chat line, and its
-   request names no card.
+   (`toolCallId`, `kind`, `title`, `locations`, `rawInput`, and `content`
+   when the ask has one), so the IDE shows the same thing whichever
+   message it renders. The exported `ask()` helper (an ask with no tool
+   call) sends a card of its own, titled with the command or
+   `Requested action`, no chat line, and its request names no card.
 
 The user MUST see the specifics (message 1) and the line (message 2)
 before the approval request (message 3). Neither the IDE's dialog nor
@@ -813,10 +818,48 @@ missing (`ENOENT`) is Create, every path found is Edit, and anything
 else (another error, a relative path, a mix of the two) is Edit or
 create. The service never reads the file and never uses the agent's diff
 for this. An abort during the lookup ends the call as `cancelled` before
-anything is shown (`titleUnlessAborted`).
+anything is shown (`shownUnlessAborted`).
+
+### The diff
+
+An ask for an edit sends the diff blocks the driver reported
+(`diffBlocks`, see `drivers/EXTENDING.md`) as `content`, in the detail
+update and in the request, the same in both. Other kinds send none. The
+service never reads a file and never builds a diff of its own. It passes
+the blocks on as reported: nothing is trimmed, cut, made absolute or
+limited in size.
+
+- `content` is the agent's title as a text block, labelled
+  `Agent's description: <title>`, then one `diff` item (`path`,
+  `oldText`, `newText`) per block, in order. The title block is there
+  only when the ask has a block to send and the title has a character
+  other than white space.
+- An ask with nothing to send has no `content` and no title block: its
+  detail update and request have the fields they had before. That covers
+  an edit the driver reported no block for, and one whose every block
+  was left out.
+- A block with no old text claims a new file. It is left out when
+  `lstat` finds its own path, so an overwrite does not show as a new
+  file. A missing path, a relative path, `file:///...` and a lookup that
+  fails with anything but "not found" send it. A block with old text is
+  always sent. When a block is left out, the title and the raw input
+  stay.
+- Each path is looked up once per ask, for the title and the blocks
+  together. The lookups run together, and an abort does not wait for
+  them.
+- For Kiro, a replace shows the replaced part and a create shows the new
+  content. An overwrite of an existing file and an append show no diff.
 
 ### The chat line
 
+- The line is the title paragraph (`Approval needed: ` and the title in
+  a code span). For an edit with diff blocks to send, each block follows
+  as a paragraph with its path in a code span (line breaks in the path
+  shown as `\n`), then a fenced block: `--- path`, the old text,
+  `+++ path` and the new text. A block with no old text has only
+  `+++ path` and the new text. The fence is one backtick longer than the
+  longest run of backticks in the block, and at least three, so the text
+  cannot close it. The text itself is not changed.
 - It is sent after the detail update and before the request, through the
   same place in the sink, so agent text that arrives meanwhile follows the
   request.
@@ -863,9 +906,9 @@ entry: `sessionId`, `callId`, `action`, `answeredBy` (`user`, `failure`
 or `cancel`), and `reason` when there is one. It shares `sessionId` and
 `callId` with the engine's `governance_decision` entry for the same
 report. A report decided by a rule writes only the decision entry. The
-title, the chat line and the lookup write no entry: the title, the
-command and the paths reach the client only, beyond what governance
-logged before.
+title, the diff, the chat line and the lookup write no entry: the title,
+the command, the paths and the diff reach the client only, beyond what
+governance logged before.
 
 ## Error model
 
@@ -903,6 +946,11 @@ prompt text are written to logs.
 - **The Create or Edit lookup has no time limit.** The service asks the
   file system (`lstat`) before it shows an edit ask. A call whose lookup
   never returns holds the ask until the user cancels the turn.
+- **A create claim can show an overwrite as a new file.** A diff block
+  with no old text is left out only when `lstat` finds its own path. On
+  a relative path, on `file:///...`, or when the lookup fails with
+  anything but "not found", the service cannot tell, so it sends the
+  block even when the file exists. It does not read the file to check.
 - **Side trips.** One at a time, with no limit on the moves inside it. A side-trip profile that
   is the main profile, or the profile that sent to it, shares that profile's status file name,
   because the trip reuses the workflow id. The parked agent process sits idle while the trip

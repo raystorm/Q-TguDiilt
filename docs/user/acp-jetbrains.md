@@ -181,12 +181,14 @@ text, each as a **card**.
 - **A card** shows what the call is: its kind, the agent's title and, for
   a command or file call, the command or the file paths. These are what
   governance checked, so you see them even if the agent's title says
-  something else.
+  something else. A card shows no diff while the call runs.
 - **When you are asked,** the service retitles the card before the request
   with a title it makes (`Create /path`, `Run: <command>`; see "Approvals").
-  The agent's later titles for that call do not change it. IntelliJ did not
-  show that card in a live check: a file edit showed no card, and a shell
-  command showed IntelliJ's own terminal box.
+  The agent's later titles for that call do not change it. For a file edit
+  with a change to show, the diff is added to the card too (see
+  "Approvals"). IntelliJ did not show that card in a live check: a file
+  edit showed no card, and a shell command showed IntelliJ's own terminal
+  box.
 - **The outcome** is added to the end of the card's title once governance
   has finished with the call:
   - `approved by governance`: a rule approved it and you were not asked.
@@ -288,11 +290,12 @@ approving in this order:
 
 1. The **specifics** of the action (the command, file paths and any tool
    parameters) go on the call's card, together with a title the service
-   makes.
+   makes. For a file edit with a change to show, the diff goes there too.
 2. One line in the chat: `Approval needed: ` and the same title, in code
-   formatting.
+   formatting. For a file edit with a change to show, the change follows
+   in the same message.
 3. The approval request, which names the call with the same title, kind
-   and paths.
+   and paths, and carries the same diff.
 
 Text the agent writes meanwhile follows the request.
 
@@ -317,24 +320,44 @@ the agent's own title, so nothing the agent writes can pose as the action:
   description. The title then ends in `(no details given)` or
   `(no description given)`.
 
+**The diff.** For a file edit, the service shows the change that the
+agent's tool gives, so you can decide with the change in front of you:
+
+- In the chat: below the `Approval needed:` line, each file's path in
+  code formatting, then its change in a code block: `--- path`, the old
+  text, `+++ path` and the new text. A new file has only `+++ path` and
+  the new text. Nothing is cut: a long change shows whole.
+- On the card and in the request: the same change as a diff, with the
+  agent's own title first, labelled `Agent's description:`. IntelliJ can
+  draw it as a diff button.
+- With Kiro, a replace shows the part that is replaced and a create
+  shows the new content. An overwrite of an existing file and an append
+  show no diff, only the title and the paths, as before.
+- The service never reads the file and never makes a diff of its own. It
+  shows a create as a new file unless it finds the file at that path. It
+  cannot tell for a relative path, a `file:///` path, or a lookup that
+  fails with an error other than "not found", so an overwrite can show
+  as a new file there.
+
 The chat line is service text. A line break in a command shows as `\n`,
 and a backtick in a command cannot end the code formatting early, so a
 command cannot start a second `Approval needed:` line. A long command
 wraps.
 
-**What IntelliJ shows.** For a file edit the dialog shows only **Allow**
-and **Reject**. The `Approval needed:` line is the only place that names
-the file and the path. IntelliJ draws the dialog at the call's card, above
-the line, so read the line below the dialog before you answer. For a shell
-command IntelliJ shows its own terminal box with the full command, and the
-line below it repeats the command. The dialog shows no diff and no reason.
-Kiro used on its own, without this service, sometimes shows a file name
-and a diff button in its edit dialog. Through the service it shows neither.
+**What IntelliJ shows.** For a file edit the dialog shows **Allow** and
+**Reject**, and IntelliJ can add a diff button when the request carries a
+diff. The `Approval needed:` line names the file and the path, and for an
+edit with a change to show it holds the diff too. IntelliJ draws the
+dialog at the call's card, above the line, so read the line below the
+dialog before you answer. For a shell command IntelliJ shows its own
+terminal box with the full command, and the line below it repeats the
+command. The dialog shows no reason. For an edit with no diff to show (an
+overwrite, an append, or a tool that gives none) it shows no diff.
 
-**The log.** The line, the title, the command and the paths reach the chat
-only. No log entry holds them beyond what governance logged before, which
-is a command cut short. A search of `acp.log` for `Approval needed` can
-still match a command that contained those words.
+**The log.** The line, the title, the command, the paths and the diff reach
+the chat only. No log entry holds them beyond what governance logged
+before, which is a command cut short. A search of `acp.log` for
+`Approval needed` can still match a command that contained those words.
 
 **What this does not prove.** The request shows what you are approving. It
 does not prove that only approved calls run: when a call runs with no

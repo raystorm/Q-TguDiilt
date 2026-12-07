@@ -146,6 +146,8 @@ governance:
       action: approve
     - pattern: "git blame *"
       action: approve
+    - pattern: "git check-ignore *"
+      action: approve
 
     # These commands are generally safe to run,
     # but have hidden execution/file writes, if the AI is tricked into running an unsafe command

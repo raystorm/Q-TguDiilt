@@ -1,7 +1,8 @@
 /**
  * The Kiro driver: the shared ACP driver core, launched as Kiro's V3 ACP
  * server. Everything that is specific to Kiro is in this file: the launch
- * command line and the check that the server is V3. The core has no Kiro code.
+ * command line, the check that the server is V3, and the diff of the two
+ * tools that write a file. The core has no Kiro code.
  */
 import type { InitializeResponse } from '@agentclientprotocol/sdk';
 import type { Diagnostics } from '../shared/diagnostic-log.js';
@@ -9,7 +10,7 @@ import type { Logger } from '../shared/logger.js';
 import { createAcpDriver } from './acp-driver-core/acp-driver.js';
 import { spawnAgent } from './acp-driver-core/connect.js';
 import type { AcpPolicy, Connect } from './acp-driver-core/types.js';
-import type { Driver } from './governed-driver.js';
+import type { DiffBlock, Driver } from './governed-driver.js';
 
 /** The Kiro CLI executable, found on PATH. */
 export const KIRO_COMMAND = 'kiro-cli';
@@ -43,8 +44,34 @@ export function verifyKiroV3(response: InitializeResponse): string | undefined {
    return hasMethods && hasList ? undefined : V3_REQUIRED;
 }
 
-/** What this driver checks on the agent: that it is the V3 server, before any session is created. */
-export const kiroPolicy: AcpPolicy = { verifyInitialize: verifyKiroV3 };
+const isPath = (value: unknown): value is string => 'string' === typeof value && '' !== value.trim();
+const isText = (value: unknown): value is string => 'string' === typeof value;
+
+/**
+ * The diff that Kiro's V3 server does not send before an ask, made from the call's raw input. The tool
+ * is named by the request's `_meta` (`kiro.toolId`, exactly): `str_replace` gives the replaced part,
+ * `fs_write` the new content with no old text. `fs_append` gives none, because its text is added to the
+ * file and a block would say the file becomes that text. Anything else gives nothing. The tool id only
+ * picks how the agent's own raw input is shown. Display only. It never throws, whatever it is given.
+ */
+export function kiroDiffBlocks(rawInput: unknown, meta: unknown): DiffBlock[] | undefined {
+   const toolId = (meta as { kiro?: { toolId?: unknown } } | null | undefined)?.kiro?.toolId;
+   const input  = 'object' === typeof rawInput && null !== rawInput ? rawInput as Record<string, unknown> : {};
+   const { path, oldStr, newStr, text } = input;
+   if ('str_replace' === toolId && isPath(path) && isText(oldStr) && isText(newStr)) {
+      return [{ path, oldText: oldStr, newText: newStr }];
+   }
+   if ('fs_write' === toolId && isPath(path) && isText(text)) {
+      return [{ path, oldText: null, newText: text }];
+   }
+   return undefined;
+}
+
+/**
+ * What this driver checks on the agent: that it is the V3 server, before any session is created, and
+ * how it shows an edit that the agent sent no diff for.
+ */
+export const kiroPolicy: AcpPolicy = { verifyInitialize: verifyKiroV3, diffBlocksOf: kiroDiffBlocks };
 
 /**
  * What the Kiro driver needs from its caller: where to log and record failures, and

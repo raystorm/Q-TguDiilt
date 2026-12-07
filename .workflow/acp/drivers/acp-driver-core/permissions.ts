@@ -12,8 +12,9 @@ import type {
    ToolCallUpdate,
 } from '@agentclientprotocol/sdk';
 import type {
-   ToolCallDecision, ToolCallKind, ToolCallReport, ToolCallStatus, TurnUpdate,
+   DiffBlock, ToolCallDecision, ToolCallKind, ToolCallReport, ToolCallStatus, TurnUpdate,
 } from '../governed-driver.js';
+import type { AcpPolicy } from './types.js';
 
 /** The kinds a report may carry. Any other kind the agent names is `other`. */
 const KINDS: ReadonlySet<string> = new Set<ToolCallKind>([
@@ -52,8 +53,11 @@ export interface ToolCallTable {
     * stream. Returns the call, once, when it has run without a request.
     */
    note(update: ToolCallUpdate, announced: boolean): UnrequestedCall | undefined;
-   /** Builds the report for a permission request and marks its call as asked. */
-   report(request: ToolCallUpdate): ToolCallReport;
+   /**
+    * Builds the report for a permission request and marks its call as asked. `meta` is the request's
+    * own top-level `_meta`, which the policy's mapping may read.
+    */
+   report(request: ToolCallUpdate, meta?: unknown): ToolCallReport;
    clear(): void;
    /** Entries held, of every kind. */
    readonly size: number;
@@ -69,12 +73,30 @@ const STATUS = new Map<string, ToolCallStatus>([
    ['pending', 'pending'], ['in_progress', 'running'], ['completed', 'completed'], ['failed', 'failed'],
 ]);
 
+/** A path the service can show: a string with a character other than white space. */
+const shown = (path: unknown): path is string => 'string' === typeof path && '' !== path.trim();
+
+/**
+ * An entry that says nothing: not an object at all, or a diff with no path to show. Dropping it keeps
+ * the empty block that Kiro's V3 server sends before an ask from replacing real content.
+ */
+function isBlank(entry: unknown): boolean {
+   if (null === entry || 'object' !== typeof entry) { return true; }
+   const { type, path } = entry as { type?: unknown; path?: unknown };
+   return 'diff' === type && !shown(path);
+}
+
 /** The record after `update`: a field the update names replaces the earlier one. */
 function merge(previous: CallRecord | undefined, update: ToolCallUpdate): CallRecord {
    const next: CallRecord = { ...previous, ran: previous?.ran ?? false };
    if (present(update.kind))      { next.kind      = update.kind; }
    if (present(update.title))     { next.title     = update.title; }
-   if (present(update.content))   { next.content   = update.content; }
+   if (present(update.content))
+   {
+      // Blank entries are dropped. If that leaves nothing of a non-empty list, earlier content stays.
+      const kept = update.content.filter(entry => !isBlank(entry));
+      if (0 < kept.length || 0 === update.content.length) { next.content = kept; }
+   }
    if (present(update.locations)) { next.locations = update.locations; }
    if (undefined !== update.rawInput) { next.rawInput = update.rawInput; }
    if ('in_progress' === update.status || 'completed' === update.status) { next.ran = true; }
@@ -117,16 +139,46 @@ function diffOf(record: CallRecord): string | undefined {
       .join('\n');
 }
 
+/** The block an entry gives, or nothing when it cannot be shown: no path, or a text that is no string. */
+function usableBlock(entry: unknown): DiffBlock | undefined {
+   if (null === entry || 'object' !== typeof entry) { return undefined; }
+   const { path, oldText, newText } = entry as { path?: unknown; oldText?: unknown; newText?: unknown };
+   if (!shown(path) || 'string' !== typeof newText) { return undefined; }
+   if (undefined !== oldText && null !== oldText && 'string' !== typeof oldText) { return undefined; }
+   return { path, oldText: 'string' === typeof oldText ? oldText : null, newText };
+}
+
+/** The usable blocks among `entries`, reduced to path, old text and new text, in order. */
+const usableBlocks = (entries: readonly unknown[]): DiffBlock[] =>
+   entries.flatMap(entry => { const block = usableBlock(entry); return undefined === block ? [] : [block]; });
+
+/**
+ * What the policy's mapping makes of a record's raw input, checked. A mapping that throws, or returns
+ * anything but a list, gives none. The throw is swallowed so that no text of it can leak.
+ */
+function mappedBlocks(map: AcpPolicy['diffBlocksOf'], record: CallRecord, meta: unknown): DiffBlock[] {
+   if (undefined === map) { return []; }
+   try {
+      const mapped: unknown = map(record.rawInput, meta);
+      return Array.isArray(mapped) ? usableBlocks(mapped) : [];
+   }
+   catch { return []; }
+}
+
 /** The report for a record. The title is never used as the command. */
-function buildReport(record: CallRecord): ToolCallReport {
+function buildReport(record: CallRecord, map: AcpPolicy['diffBlocksOf'], meta: unknown): ToolCallReport {
    const report: ToolCallReport = { kind: kindOf(record.kind), title: record.title ?? '' };
    const command = commandOf(record.rawInput);
    const paths   = pathsOf(record);
    const diff    = diffOf(record);
+   // The agent's own blocks win; the mapping is asked only when it sent none.
+   const own     = usableBlocks((record.content ?? []).filter(entry => 'diff' === entry.type));
+   const blocks  = 0 < own.length ? own : mappedBlocks(map, record, meta);
    if (undefined !== command)         { report.command  = command; }
    if (0 < paths.length)              { report.paths    = paths; }
    if (undefined !== diff)            { report.diff     = diff; }
    if (undefined !== record.rawInput) { report.rawInput = record.rawInput; }
+   if (0 < blocks.length) { report.diffBlocks = blocks; }
    return report;
 }
 
@@ -150,7 +202,7 @@ export function turnUpdateOf(message: ToolCallUpdate): TurnUpdate | undefined {
    return update;
 }
 
-export function createToolCallTable(): ToolCallTable {
+export function createToolCallTable(diffBlocksOf?: AcpPolicy['diffBlocksOf']): ToolCallTable {
    const calls    = new Map<string, CallRecord>();
    const asked    = new Set<string>();
    const reported = new Set<string>();
@@ -169,12 +221,12 @@ export function createToolCallTable(): ToolCallTable {
          return { toolCallId: id, kind, paths: pathsOf(record) };
       },
 
-      report(request) {
+      report(request, meta) {
          const id     = request.toolCallId;
          const record = merge(calls.get(id), request);
          calls.delete(id);
          asked.add(id);
-         return { ...(usable(id) ? { id } : {}), ...buildReport(record) };
+         return { ...(usable(id) ? { id } : {}), ...buildReport(record, diffBlocksOf, meta) };
       },
 
       clear() {

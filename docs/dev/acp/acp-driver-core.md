@@ -21,7 +21,7 @@ examples to copy for a new ACP agent.
 | `name`           | The driver's name, as the protocol layer reports it     |
 | `connect`        | Starts one agent process; injected so tests use a fake  |
 | `launch`         | The agent's command and arguments; cwd is the service's |
-| `policy`         | Optional checks run during setup (see "Driver policy")  |
+| `policy`         | Optional checks, diff mapping (see "Driver policy")     |
 | `unsafeSettings` | Optional list of agent settings to refuse (see below)   |
 | `logger`         | The service logger                                      |
 | `diagnostics`    | Where failures of the agent are recorded (required)      |
@@ -154,6 +154,22 @@ arrives:
 - Paths: locations first, then diff blocks, each once, as given and not
   normalised. Empty and blank paths are skipped. Diff text is
   `--- path / old / +++ path / new` per diff block.
+- Blank diff blocks: when a record is updated, a `diff` entry with no
+  path to show (no path, or only white space) and an entry that is not
+  an object are dropped. Kiro's V3 server sends one empty diff block
+  just before an ask, and it must not replace real content. If the
+  update's content was not empty and all of it was dropped, the earlier
+  content stays. An empty `content` list still replaces. A dropped
+  block reaches neither the paths nor the diff text.
+- Diff blocks: the report carries `diffBlocks`, for display only, as
+  `{ path, oldText, newText }` in the agent's order. A block is usable
+  when it has a path to show and a string new text. Its old text is a
+  string, `null` or absent (read as none); any other type drops the
+  block. When the agent sent no usable block for the call, the driver
+  policy's `diffBlocksOf` is asked instead (see "Driver policy and
+  unsafe settings"). The key is left out when there are none. Neither
+  the blocks nor the mapping change `paths` or the diff text, and
+  governance never reads them.
 - Answering: the handler is called once per request and the answer is sent
   after it settles. `approve` selects the first `allow_once` option and
   `deny` the first `reject_once`, by kind only, never by id or name. An
@@ -297,15 +313,35 @@ The Windows tree-kill path is best effort and untested.
 
 ## Driver policy and unsafe settings
 
-`AcpDriverDeps.policy` (`AcpPolicy`) holds two optional checks that return
-a refusal reason or nothing: `verifyInitialize` (before `session/new`) and
-`verifySession` (before the prompt). A refusal ends the process, creates
-no session, and its text is the error message (log reason
-`verify_refused`). An abort seen after `initialize` wins over the check.
+`AcpDriverDeps.policy` (`AcpPolicy`) holds two optional checks and one
+optional mapping. The checks return a refusal reason or nothing:
+`verifyInitialize` (before `session/new`) and `verifySession` (before the
+prompt). A refusal ends the process, creates no session, and its text is
+the error message (log reason `verify_refused`). An abort seen after
+`initialize` wins over the check.
 The Kiro driver checks for the V3 server:
 `agentCapabilities._meta.kiro.extensionMethods` must be an array and
 `agentCapabilities.sessionCapabilities.list` must be an object. Version
 numbers are not used.
+
+The mapping, `diffBlocksOf(rawInput, meta)`, is for display only: it
+makes the diff blocks of a call whose agent sent none. Kiro's V3 server
+sends no real diff before an ask, only the raw input. The core asks the
+mapping when it builds the report for a permission request, with the
+call's raw input and the request's top-level `_meta`. It checks what
+comes back: of a list, the usable blocks are kept in order and the rest
+are dropped. A throw, or any value that is not a list, gives no blocks,
+and nothing is logged. The mapping cannot change `paths`, the diff text
+or what governance decides. The Kiro driver names the tool by
+`_meta.kiro.toolId`, read exactly:
+
+- `str_replace` (`path`, `oldStr`, `newStr`) gives a block with the
+  replaced part: the old text and the new text.
+- `fs_write` (`path`, `text`) gives a block with no old text and the
+  new content.
+- `fs_append` and every other tool give none. An appended text is not
+  the file's new content, so a block would say the file becomes that
+  text.
 
 `AcpDriverDeps.unsafeSettings` is a list of `UnsafeSetting` (`name`,
 `optionId`, `values`). The core refuses at `session/new` when one is on,

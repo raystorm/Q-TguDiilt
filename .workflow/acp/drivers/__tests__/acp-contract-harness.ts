@@ -54,12 +54,24 @@ const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content
 /** The id the harness gives the nth report of a `script`. */
 const idOf = (index: number) => `call-${index}`;
 
-/** The report a driver builds from `streamCall`: it gains the call's id; the diff text differs. */
+/**
+ * The report a driver builds from `streamCall`: it gains the call's id; the diff text differs and the
+ * diff comes with its block. A diff with no usable first path is a blank block, which the driver drops:
+ * the report then has neither.
+ */
 function project(report: ToolCallReport, index: number): ToolCallReport {
    const withId = { ...report, id: idOf(index) };
    if (undefined === report.diff) { return withId; }
    const path = report.paths?.[0] ?? '';
-   return { ...withId, diff: `--- ${path}\n${OLD_TEXT}\n+++ ${path}\n${NEW_TEXT}` };
+   if ('' === path.trim()) {
+      const { diff: _dropped, ...withoutDiff } = withId;
+      return withoutDiff;
+   }
+   return {
+      ...withId,
+      diff:       `--- ${path}\n${OLD_TEXT}\n+++ ${path}\n${NEW_TEXT}`,
+      diffBlocks: [{ path, oldText: OLD_TEXT, newText: NEW_TEXT }],
+   };
 }
 
 const allowedOnce = (answer: any) =>

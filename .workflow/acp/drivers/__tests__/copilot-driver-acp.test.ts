@@ -5,6 +5,7 @@ import {
    createDiagnostics, createLogger, fakeAgents,
 } from '../acp-driver-core/__tests__/acp-driver.helpers.js';
 import { SESSION, failureOf } from '../acp-driver-core/__tests__/failures.helpers.js';
+import { deny, playTurn } from '../acp-driver-core/__tests__/permissions.helpers.js';
 import { evaluateToolCall, loadGovernanceConfig } from '../../governance/engine.js';
 import { declaresToolCallGovernance } from '../governed-driver.js';
 import type { ToolCallDecision, ToolCallReport } from '../governed-driver.js';
@@ -253,4 +254,48 @@ describe('Copilot permission requests', () => {
          expect(decisions[0]).not.toBe('approve');
       },
    );
+});
+
+
+describe('Copilot diff blocks', () => {
+   /** The empty block an agent may send just before its request. */
+   const EMPTY = { type: 'diff', path: '', oldText: '', newText: '' };
+
+   it('[H] the empty block sent before the ask leaves no trace', async () => {
+      const { driver, agents } = makeCopilot();
+      const { reports } = await playTurn(driver, agents[0], async ({ call, update, ask }) => {
+         await call({ toolCallId: 'c1', kind: 'edit', locations: [{ path: '/r/a.ts' }] });
+         await update({ toolCallId: 'c1', status: 'pending', content: [EMPTY] });
+         await ask({ toolCallId: 'c1' });
+      }, deny);
+      agents[0].exit(0);
+      expect(reports[0].paths).toEqual(['/r/a.ts']);
+      expect(reports[0]).not.toHaveProperty('diff');
+      expect(reports[0]).not.toHaveProperty('diffBlocks');
+   });
+
+   it('[H] a blank block does not replace earlier content', async () => {
+      const { driver, agents } = makeCopilot();
+      const real = { type: 'diff', path: '/r/a.ts', oldText: 'one', newText: 'two' };
+      const { reports } = await playTurn(driver, agents[0], async ({ call, update, ask }) => {
+         await call({ toolCallId: 'c1', kind: 'edit', content: [real] });
+         await update({ toolCallId: 'c1', content: [EMPTY] });
+         await ask({ toolCallId: 'c1' });
+      }, deny);
+      agents[0].exit(0);
+      expect(reports[0].diffBlocks).toStrictEqual([{ path: '/r/a.ts', oldText: 'one', newText: 'two' }]);
+   });
+
+   it('there is no mapping: raw input that looks like a Kiro replace gives no block', async () => {
+      const { driver, agents } = makeCopilot();
+      const { reports } = await playTurn(driver, agents[0], async ({ call, ask }) => {
+         await call({
+            toolCallId: 'c1', kind: 'edit', locations: [{ path: '/r/a.ts' }],
+            rawInput: { path: '/r/a.ts', oldStr: 'one', newStr: 'two' },
+         });
+         await ask({ toolCallId: 'c1' }, undefined, { kiro: { toolId: 'str_replace' } });
+      }, deny);
+      agents[0].exit(0);
+      expect(reports[0]).not.toHaveProperty('diffBlocks');
+   });
 });

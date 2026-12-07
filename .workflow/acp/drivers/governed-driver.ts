@@ -10,6 +10,16 @@ export type ToolCallKind =
    | 'read' | 'edit' | 'delete' | 'move' | 'search'
    | 'execute' | 'fetch' | 'think' | 'other';
 
+/**
+ * One file's change, for display only: governance reads a report's `diff` and `paths`, never the
+ * blocks. `oldText` is null when the change has no old text, as for a new file.
+ */
+export interface DiffBlock {
+   path:    string;
+   oldText: string | null;
+   newText: string;
+}
+
 export interface ToolCallReport {
    /** The agent's id for the call, when the driver has one. */
    id?:       string;
@@ -19,6 +29,8 @@ export interface ToolCallReport {
    paths?:    string[];
    diff?:     string;
    rawInput?: unknown;
+   /** The agent's diff blocks, or what its driver's policy maps from the raw input. Left out when none. */
+   diffBlocks?: DiffBlock[];
 }
 
 export type ToolCallDecision = 'approve' | 'deny';
