@@ -1,5 +1,6 @@
+import { vi } from 'vitest';
 import type { GovernanceConfig } from '../../../governance/types.js';
-import type { Driver, ToolCallDecision, ToolCallReport } from '../../governed-driver.js';
+import type { DiffBlock, Driver, ToolCallDecision, ToolCallReport } from '../../governed-driver.js';
 import type { AcpPolicy } from '../types.js';
 import { flush, makeDriver, type FakeAgent } from './acp-driver.helpers.js';
 
@@ -81,3 +82,21 @@ export async function runTurn(
 
 export const unrequested = (logger: ReturnType<typeof makeDriver>['logger']) =>
    logger.warn.mock.calls.filter(([event]) => 'governance_unrequested' === event);
+
+/** A diff as the agent sends it, and as the report keeps it. */
+export const entry = (path: string, oldText: string | null, newText: string) =>
+   ({ type: 'diff', path, oldText, newText });
+export const block = (path: string, oldText: string | null, newText: string): DiffBlock =>
+   ({ path, oldText, newText });
+
+export const ONE_ENTRY = entry('/r/a.ts', 'one', 'two');
+export const ONE_BLOCK = block('/r/a.ts', 'one', 'two');
+/** What governance reads for `ONE_ENTRY`: the flattened text. */
+export const ONE_DIFF  = '--- /r/a.ts\none\n+++ /r/a.ts\ntwo';
+
+export const MAPPED    = block('/r/m.ts', 'old', 'new');
+export const RAW_INPUT = { path: '/r/m.ts', oldStr: 'old', newStr: 'new' };
+
+/** A mapping that returns `result` and keeps its calls. */
+export const mappingOf = (result: unknown) =>
+   vi.fn((_rawInput: unknown, _meta: unknown): unknown => result);

@@ -298,4 +298,22 @@ describe('Copilot diff blocks', () => {
       agents[0].exit(0);
       expect(reports[0]).not.toHaveProperty('diffBlocks');
    });
+
+   it.each(['str_replace', 'fs_write', 'fs_append'])(
+      '[H] the Kiro tool id %s in the request gives no write, no join and no block',
+      async toolId => {
+         const { driver, agents } = makeCopilot();
+         const { reports } = await playTurn(driver, agents[0], async ({ call, ask }) => {
+            await call({
+               toolCallId: 'c1', kind: 'edit', locations: [{ path: '/r/a.ts' }],
+               rawInput: { path: '/r/a.ts', oldStr: 'one', newStr: 'two', text: 'more' },
+            });
+            await ask({ toolCallId: 'c1' }, undefined, { kiro: { toolId } });
+         }, deny);
+         agents[0].exit(0);
+         expect(reports[0]).not.toHaveProperty('write');
+         expect(reports[0]).not.toHaveProperty('appendJoin');
+         expect(reports[0]).not.toHaveProperty('diffBlocks');
+      },
+   );
 });

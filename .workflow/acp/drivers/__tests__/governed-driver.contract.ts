@@ -35,7 +35,9 @@ export interface ContractOptions {
    streams?: boolean;
 }
 
-const REPORT_KEYS = ['id', 'kind', 'title', 'command', 'paths', 'diff', 'diffBlocks', 'rawInput'];
+const REPORT_KEYS = [
+   'id', 'kind', 'title', 'command', 'paths', 'diff', 'diffBlocks', 'rawInput', 'write', 'appendJoin',
+];
 
 const decisions = (outcomes: { decision: ToolCallDecision }[]) =>
    outcomes.map(o => o.decision);

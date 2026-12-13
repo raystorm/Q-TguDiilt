@@ -9,7 +9,8 @@ import { NEVER } from '../../drivers/acp-driver-core/__tests__/fake-acp-agent.js
 import { SESSION, scriptFor } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
 import { createGovernanceEngine } from '../../governance/engine.js';
 import {
-   createCx, createLogger, isApprovalLine, isAskDetail, makeAgent, newSessionArgs, reject, requestsOf, textParam,
+   createCx, createLogger, isApprovalLine, isAskDetail, lstatOf, makeAgent, newSessionArgs, readOf,
+   reject, requestsOf, textParam,
 } from './agent.helpers.js';
 
 const CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'governance', 'config.yaml');
@@ -26,6 +27,7 @@ const CANARY = {
    command: 'CANARY-CMD-3a4b',
    path:    'CANARY-PATH-5c6d',
    callId:  'CANARY-ID-7e8f',
+   file:    'CANARY-FILE-1d2e',
 };
 const ALL = Object.values(CANARY);
 
@@ -64,7 +66,7 @@ async function runTurn(ending: Ending) {
          await script.call({
             toolCallId: `${CANARY.callId}-2`, kind: 'edit', title: CANARY.title, status: 'pending',
             locations: [{ path: `/repo/${CANARY.path}.ts` }],
-            content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'a', newText: CANARY.diff }],
+            content: [{ type: 'diff', path: '/repo/a.ts', oldText: null, newText: CANARY.diff }],
          });
          await script.ask({ toolCallId: `${CANARY.callId}-2`, title: CANARY.title });
       }
@@ -78,7 +80,12 @@ async function runTurn(ending: Ending) {
    });
 
    const cx   = createCx({ respond: () => held ? new Promise(() => undefined) : { outcome: reject } });
-   const made = makeAgent({ driver, logger, governance });
+   // The edit has no old text and its file is found, so the service reads the file to show it.
+   const made = makeAgent({
+      driver, logger, governance,
+      lstat: lstatOf({ '/repo/a.ts': 'found' }).lstat,
+      read:  readOf({ '/repo/a.ts': CANARY.file }).read,
+   });
    const { sessionId } = await made.agent.newSession(newSessionArgs());
    const turn = made.agent.prompt({ sessionId, ...textParam(CANARY.prompt) }, cx)
       .then(() => undefined, (err: Error) => err);
@@ -122,6 +129,7 @@ describe.each(ENDINGS)('the canary sweep: a turn that ends as %s', ending => {
             !isAskDetail(call.params.update) && 'session/request_permission' !== call.method
             && !isApprovalLine(call.params.update)));
          expect(elsewhere).not.toContain(CANARY.diff);
+         expect(elsewhere).not.toContain(CANARY.file);
          expect(elsewhere).not.toContain(CANARY.raw);
          const lines = JSON.stringify(calls.filter(call => isApprovalLine(call.params.update)));
          expect(lines).not.toContain(CANARY.raw);
@@ -133,7 +141,7 @@ describe.each(ENDINGS)('the canary sweep: a turn that ends as %s', ending => {
       expect(ide.includes('Approval needed')).toBe('denied-by-rule' !== ending);
       expect(logs).not.toContain('Approval needed');
       expect(logs).not.toContain('Run: touch');
-      expect(logs).not.toMatch(/(Create|Edit|Edit or create) \/repo\//);
+      expect(logs).not.toMatch(/(Create|Edit|Edit or create|Overwrite|Append) \/repo\//);
    });
 
    it('the cards show the title, the command and the path; the text arrives once', async () => {
@@ -174,9 +182,9 @@ describe.each(ENDINGS)('the canary sweep: a turn that ends as %s', ending => {
 });
 
 describe('the canary sweep: the canaries do reach where they are allowed', () => {
-   it('an ask shows the title, raw input and diff, and the answer shows the agent\'s text', async () => {
+   it('an ask shows the title, raw input, diff and file, and the answer shows the text', async () => {
       const { ide } = await runTurn('ide-rejects');
-      for (const canary of [CANARY.title, CANARY.raw, CANARY.diff, CANARY.text]) {
+      for (const canary of [CANARY.title, CANARY.raw, CANARY.diff, CANARY.file, CANARY.text]) {
          expect(ide, canary).toContain(canary);
       }
    });

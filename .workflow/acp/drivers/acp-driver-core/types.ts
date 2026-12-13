@@ -41,7 +41,7 @@ export type Connect = (spec: LaunchSpec) => Promise<AgentHandle>;
 
 /**
  * What differs between agents besides the launch command line: checks on what
- * the agent reports, and a mapping that is display only. Each check returns the
+ * the agent reports, and two mappings that are display only. Each check returns the
  * reason to refuse the agent, or nothing. A refusal ends the process before the
  * next step (`verifyInitialize` before `session/new`, `verifySession` before the
  * prompt). The reason is the error message the user sees, so it says what to do.
@@ -55,6 +55,13 @@ export interface AcpPolicy {
     * it change what governance decides. It may return anything; a throw means no blocks.
     */
    diffBlocksOf?(rawInput: unknown, meta: unknown): unknown;
+   /**
+    * Display only: which write the call is, made from the same two arguments as `diffBlocksOf`. The core
+    * keeps an object whose `write` is exactly `replace`, `whole` or `append`, and for an append its
+    * `appendJoin` when both parts are strings. Anything else, or a throw, means no write. It may return
+    * anything, and governance never reads what it returns.
+    */
+   writeOf?(rawInput: unknown, meta: unknown): unknown;
 }
 
 /**

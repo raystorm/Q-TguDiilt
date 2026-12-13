@@ -48,12 +48,19 @@ interface ToolCallReport {
    diff?:     string;
    rawInput?: unknown;
    diffBlocks?: DiffBlock[];   // display only: the change, file by file
+   write?:      'replace' | 'whole' | 'append';   // display only: which write
+   appendJoin?: AppendJoin;    // display only: for an append, the join
 }
 
 interface DiffBlock {
    path:    string;
    oldText: string | null;   // null when there is no old text, as for a new file
    newText: string;
+}
+
+interface AppendJoin {
+   afterNewline: string;   // put before the added text when the file ends in a newline
+   otherwise:    string;   // put before it in every other case, an empty file included
 }
 
 type ToolCallDecision = 'approve' | 'deny';
@@ -89,13 +96,29 @@ type TurnEnd = 'completed' | 'output_limit' | 'request_limit' | 'refused';
 - `ToolCallDecision` has no `'ask'`: any question to the user is resolved
   before the decision reaches the driver
 - `ToolCallReport` carries no protocol types: `kind` and `title` always;
-  `command`, `paths`, `diff`, `rawInput` and `diffBlocks` when applicable
+  `command`, `paths`, `diff`, `rawInput`, `diffBlocks`, `write` and
+  `appendJoin` when applicable
 - `diffBlocks` is for display only. A driver that knows an edit's change
   file by file puts it there: one block per file, with the new text and
-  the old text, or `null` when there is none (a new file). Governance
-  reads `diff` and `paths`, never the blocks. The key is left out when
-  there are none. The service shows the blocks to the user when it asks
-  about an edit
+  the old text, or `null` when there is none (a new file, or the text an
+  append adds). Governance reads `diff` and `paths`, never the blocks.
+  The key is left out when there are none. The service shows the blocks
+  to the user when it asks about an edit
+- `write` and `appendJoin` are for display only, like `diffBlocks`. A
+  driver that knows which write a call is puts it in `write`: `replace`
+  (part of a file), `whole` (the whole file) or `append`. The service
+  uses it to say Edit, Overwrite or Append in the approval title, and to
+  show a whole-file write against the file as it is. For an append,
+  `appendJoin` is what the agent puts before the added text:
+  `afterNewline` when the file's text ends in a newline, `otherwise` in
+  every other case, an empty file included. The block of an append holds
+  only the added text, with no old text. The service reads the end of
+  the file, puts the text after it with the join, and shows the result.
+  A driver that gives no join is shown with an assumed one (the text on a
+  new line, no empty line before it), and the service says so. Governance
+  never reads either field. Both are left out when the driver does not
+  know. A driver built on the ACP driver core reports them through the
+  policy's `writeOf` (see `docs/dev/acp/acp-driver-core.md`)
 - The driver MUST declare `supportsToolCallGovernance: true`.
   `declaresToolCallGovernance(driver)` is true only for an exact `true`
 - `signal` is passed per `execute` call, never at driver construction.

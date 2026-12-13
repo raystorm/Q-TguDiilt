@@ -302,11 +302,14 @@ Text the agent writes meanwhile follows the request.
 The title is made by the service from what governance checked, never from
 the agent's own title, so nothing the agent writes can pose as the action:
 
-- **A file edit:** `Create <path>`, `Edit <path>` or `Edit or create <path>`.
-  The service looks the path up in the file system (`lstat`) when it asks
-  you: a path that does not exist is Create, one that does is Edit, and
-  anything else (a relative path, a lookup error) is Edit or create. It
-  never reads the file.
+- **A file edit:** `Create <path>`, `Edit <path>`, `Overwrite <path>`, `Append <path>` or
+  `Edit or create <path>`. The verb says what the agent's tool does to the file: Create makes a
+  new file, Edit replaces part of a file, Overwrite writes a whole existing file again, and
+  Append adds text to the end of a file. The service looks the path up in the file system when
+  it asks you, so it knows whether the file exists. When it cannot tell (the lookup failed, the
+  path is a URL, or the paths of one ask differ), it says Edit or create. A tool that does not
+  say which write it is keeps plain Edit and Create. A relative path is looked up from the
+  folder the service runs in, which is the folder the agent works in.
 - **Several paths:** the verb once with a count, `Edit 3 paths: /a; /b; /c`.
 - **A delete:** `Delete <path>`. **A move:** `Move: <path>, <path>`; the
   order does not say which way.
@@ -320,24 +323,49 @@ the agent's own title, so nothing the agent writes can pose as the action:
   description. The title then ends in `(no details given)` or
   `(no description given)`.
 
-**The diff.** For a file edit, the service shows the change that the
-agent's tool gives, so you can decide with the change in front of you:
+**The diff.** For a file edit, the service shows the change, so you can decide with the change in
+front of you:
 
-- In the chat: below the `Approval needed:` line, each file's path in
-  code formatting, then its change in a code block: `--- path`, the old
-  text, `+++ path` and the new text. A new file has only `+++ path` and
-  the new text. Nothing is cut: a long change shows whole.
-- On the card and in the request: the same change as a diff, with the
-  agent's own title first, labelled `Agent's description:`. IntelliJ can
-  draw it as a diff button.
-- With Kiro, a replace shows the part that is replaced and a create
-  shows the new content. An overwrite of an existing file and an append
-  show no diff, only the title and the paths, as before.
-- The service never reads the file and never makes a diff of its own. It
-  shows a create as a new file unless it finds the file at that path. It
-  cannot tell for a relative path, a `file:///` path, or a lookup that
-  fails with an error other than "not found", so an overwrite can show
-  as a new file there.
+- In the chat: below the `Approval needed:` line, each file's path in code formatting, then its
+  change in a code block: `--- path`, the old text, `+++ path` and the new text. A new file has
+  only `+++ path` and the new text. Nothing the agent sends is cut: a long change shows whole.
+- On the card and in the request: the same change as a diff, with the agent's own title first,
+  labelled `Agent's description:`. IntelliJ can draw it as a diff button.
+- With Kiro, a replace shows the part that is replaced and a create shows the new content. An
+  overwrite shows the file as it is now against the new content. An append shows the end of the
+  file (its last 5 lines, or all of it when it is shorter) with the new text after it.
+- Kiro puts an empty line between the old end of a file and the text it appends. The append diff
+  shows that line, so you see it before you answer. After you allow the call, Kiro's own diff
+  shows one newline less than it wrote; the one the service shows is the true one. This is how
+  Kiro 2.22.0 joins an append, and a newer Kiro may join differently.
+- The service reads the file to make the diff. It reads only for an edit it asks you about, only
+  to show it to you, and it never changes the file. The text goes to the chat and the request,
+  not to the agent and not to a log.
+- The diff is the file at the moment you are asked. If the file changes before the agent
+  writes, what is written can differ from what you saw. An append shows only the end of the
+  file.
+- The service shows text only, and reads at most 256 KiB of a file. A file with a NUL byte or
+  text that is not valid UTF-8 counts as binary, and so does a file in another encoding, such as
+  CP1252 or UTF-16. The new text the agent sends has no limit.
+- When the current text cannot be shown, the service sends no diff (so IntelliJ shows no diff
+  button) and the chat line says why in one sentence after the title. The ask still works: you
+  can allow or reject it. The service never shows such a file as a new file. The sentences are:
+  - `Current content not shown: the file is binary.`
+  - `Current content not shown: the file is larger than 256 KiB.`
+  - `Current content not shown: the end of the file is larger than 256 KiB.` This is an append
+    whose last 5 lines do not fit.
+  - `Current content not shown: the file could not be read (EACCES).` The code in brackets is
+    the system's reason, here no permission. A failure with no code has no brackets. An append
+    to a file that does not exist reads this way too (`ENOENT`), and the call then fails after
+    you allow it, because Kiro's append does not create a file.
+  - `Current content not shown: the path is a URL, which is not read.`
+
+  When the ask names more than one file, each sentence names its file, as in ``Current content
+  not shown for `src/a.ts`: the file is binary.``
+- When a driver gives no line break for an append, the diff is shown with the new text on a new
+  line and no empty line before it, and one more sentence says so: `Line break assumed: the new
+  text is shown on a new line, with no empty line before it. The agent may join it differently.`
+  Kiro always gives its line break.
 
 The chat line is service text. A line break in a command shows as `\n`,
 and a backtick in a command cannot end the code formatting early, so a
@@ -351,13 +379,15 @@ edit with a change to show it holds the diff too. IntelliJ draws the
 dialog at the call's card, above the line, so read the line below the
 dialog before you answer. For a shell command IntelliJ shows its own
 terminal box with the full command, and the line below it repeats the
-command. The dialog shows no reason. For an edit with no diff to show (an
-overwrite, an append, or a tool that gives none) it shows no diff.
+command. The dialog shows no reason. For an edit with no diff to show (a
+tool that gives none, or a file whose current text cannot be shown) it
+shows no diff.
 
-**The log.** The line, the title, the command, the paths and the diff reach
-the chat only. No log entry holds them beyond what governance logged
-before, which is a command cut short. A search of `acp.log` for
-`Approval needed` can still match a command that contained those words.
+**The log.** The line, the title, the command, the paths, the diff and the
+text of any file the service read reach the chat only. No log entry holds
+them beyond what governance logged before, which is a command cut short. A
+search of `acp.log` for `Approval needed` can still match a command that
+contained those words.
 
 **What this does not prove.** The request shows what you are approving. It
 does not prove that only approved calls run: when a call runs with no

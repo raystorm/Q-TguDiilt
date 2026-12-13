@@ -2,8 +2,10 @@
  * The tool calls of a turn. Governance decides each call a driver reports: approve and deny map
  * straight through, and an ask goes to the user as a detail update followed by a permission
  * request. Both name the call with a title the service makes, never one the agent wrote. An ask
- * for an edit also carries the diff the driver reported, in the detail, the request and the chat
- * line. Anything that goes wrong denies. The service never answers an ask itself.
+ * for an edit also carries the diff against the file as it is now, in the detail, the request and
+ * the chat line; the service reads the file for that, only for an ask, and only to display it.
+ * When the old text cannot be shown, the chat line says why instead. Anything that goes wrong
+ * denies. The service never answers an ask itself.
  */
 import { lstat as fsLstat } from 'node:fs/promises';
 import { DiffBlock, ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
@@ -17,6 +19,7 @@ import type { UpdateSink, UpdateSlot } from '../update-sink.js';
 import { askContent, sendableBlocks } from './ask-diff.js';
 import { Lstat, approvalLine, askTitle, onceLookup, usablePaths } from './ask-title.js';
 import type { ClientContext } from './index.js';
+import { type ReadFile, onceRead, readFileBytes } from './read-file.js';
 import { Refused, RefusedOutcome, titleOf } from './refused.js';
 
 export const SESSION_UPDATE = 'session/update';
@@ -38,10 +41,13 @@ const GOVERNANCE_UNAVAILABLE_NOTE = 'governance could not evaluate this action';
 /**
  * What the boundary needs to decide the tool calls of its turns. The counter of calls lives here.
  * `lstat` tells an edit of a new file from one of an existing file; the file system's by default.
+ * `cwd` is what a relative path is resolved against: the folder the driver starts the agent in,
+ * which is the process's, taken when the ask is made. `read` gives the bytes of a file, or of its
+ * end, for display only; the file system's by default.
  */
 export function createToolCalls(
-   { governance, logger, lstat = fsLstat }:
-   { governance: GovernanceEngine; logger: Logger; lstat?: Lstat },
+   { governance, logger, lstat = fsLstat, cwd, read = readFileBytes }:
+   { governance: GovernanceEngine; logger: Logger; lstat?: Lstat; cwd?: string; read?: ReadFile },
 ) {
    let callSeq = 0;
 
@@ -116,21 +122,29 @@ export function createToolCalls(
    }
 
    /**
-    * The title of an ask and the diff blocks it sends, or `undefined` when the turn is aborted
-    * first. Both wait for the file system, so the abort must not wait for either: a lookup that
-    * never returns holds nothing. One lookup per path serves the title and the blocks.
+    * The title of an ask, the diff blocks it sends and the sentences for the blocks it cannot show,
+    * or `undefined` when the turn is aborted first. They wait for the file system, so the abort
+    * must not wait for them: a lookup or a read that never returns holds nothing, and no read
+    * starts once the turn is aborted. One lookup per path serves the title and the blocks, and one
+    * read per path and part serves all the blocks.
     */
    async function shownUnlessAborted(
       report: ToolCallReport, signal: AbortSignal,
-   ): Promise<{ title: string; blocks: DiffBlock[] } | undefined> {
+   ): Promise<{ title: string; blocks: DiffBlock[]; notes: string[] } | undefined> {
       let stop!: () => void;
       const aborted = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
       signal.addEventListener('abort', stop, { once: true });
       if (signal.aborted) { stop(); }
-      const once = onceLookup(lstat);
+      const files = {
+         lstat: onceLookup(lstat),
+         read:  onceRead((path, part, limit) =>
+            signal.aborted ? Promise.reject(new Error('aborted')) : read(path, part, limit)),
+         cwd:   cwd ?? process.cwd(),
+      };
       // The title looks its paths up first, then the blocks look up theirs.
-      const made = Promise.all([askTitle(report, once), sendableBlocks(report, once)])
-         .then(([title, blocks]) => ({ title, blocks }));
+      const made = Promise.all([
+         askTitle(report, files.lstat, files.cwd), sendableBlocks(report, files),
+      ]).then(([title, shown]) => ({ title, ...shown }));
       try { return await Promise.race([made, aborted]); }
       finally { signal.removeEventListener('abort', stop); }
    }
@@ -223,17 +237,19 @@ export function createToolCalls(
       const specifics: AskDetails = { ...decision.details, kind: report.kind, agentTitle: report.title };
       if (undefined !== note) { specifics.note = note; }
 
-      // An abort during the lookup ends the call before anything is shown.
+      // An abort during the lookup or the read ends the call before anything is shown.
       const made = await shownUnlessAborted(report, signal);
       if (undefined === made || signal.aborted) { return denyCancelled(context, 'cancel'); }
-      const { title, blocks } = made;
+      const { title, blocks, notes } = made;
       const locations = usablePaths(report).map(path => ({ path }));
       const content   = askContent(report, blocks);
       const shown: AskShown = {
          kind: report.kind, title, ...(0 < locations.length ? { locations } : {}),
          ...(undefined !== content ? { content } : {}),
       };
-      const card = { ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, blocks) };
+      const card = {
+         ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, blocks, notes),
+      };
       return askForApproval(context, card, cx, signal, slot);
    }
 

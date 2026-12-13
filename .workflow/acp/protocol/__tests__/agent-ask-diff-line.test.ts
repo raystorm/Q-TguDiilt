@@ -6,48 +6,11 @@ import { approvalLine } from '../agent/ask-title.js';
 import { UPDATE_FAILED_EVENT } from '../update-sink.js';
 import {
    allow, approvalLinesIn, approvalText, askedAbout, begin, createCx, createScriptedDriver, deferred,
-   editWith, eventsOf, loopRig, loopRoutes, lstatOf, namedTrace, nextLine, openChat, requestsOf,
-   runHandoff, sendPrompt, wait,
+   editWith, eventsOf, loopRig, loopRoutes, lstatOf, namedTrace, nextLine, openChat,
+   parseLine as parse, readOf, replaceBody, requestsOf, runHandoff, sendPrompt, wait,
 } from './agent.helpers.js';
 
 const BLOCK: DiffBlock = { path: '/repo/b.ts', oldText: 'one', newText: 'two' };
-
-type Piece = { kind: 'paragraph'; text: string } | { kind: 'fence'; length: number; body: string };
-
-const closes = (line: string, length: number) => /^`+$/.test(line) && length <= line.length;
-
-/**
- * Reads a chat line as markdown: paragraphs split at blank lines, and fenced blocks that a line of
- * backticks at least as long as the opening one closes. A fence never closed holds the rest.
- */
-function parse(text: string): Piece[] {
-   const pieces: Piece[] = [];
-   const lines = text.split('\n');
-   let held: string[] = [];
-   const endParagraph = () => {
-      if (0 < held.length) { pieces.push({ kind: 'paragraph', text: held.join('\n') }); }
-      held = [];
-   };
-   let index = 0;
-   while (index < lines.length) {
-      const line = lines[index++];
-      if (/^`{3,}$/.test(line)) {
-         endParagraph();
-         const body: string[] = [];
-         while (index < lines.length && !closes(lines[index], line.length)) { body.push(lines[index++]); }
-         index++;
-         pieces.push({ kind: 'fence', length: line.length, body: body.join('\n') });
-      }
-      else if ('' === line.trim()) { endParagraph(); }
-      else { held.push(line); }
-   }
-   endParagraph();
-   return pieces;
-}
-
-/** The body of the fenced block of a replace. */
-const replaceBody = (path: string, oldText: string, newText: string) =>
-   [`--- ${path}`, oldText, `+++ ${path}`, newText].join('\n');
 
 /** An edit ask with `blocks`: the one chat line the client was sent, and that line read as markdown. */
 async function lineOf(blocks: DiffBlock[], options: Record<string, unknown> = {}) {
@@ -113,15 +76,23 @@ describe('the approval line holds the title, then each diff', () => {
       ]));
    });
 
-   it.each([
-      ['an empty list of blocks', [], {}, 'Create /repo/new.ts'],
-      ['a create claim on a path that is found', [{ path: '/repo/new.ts', oldText: null, newText: 'x' }],
-         { lstat: lstatOf({ '/repo/new.ts': 'found' }).lstat }, 'Edit /repo/new.ts'],
-   ] as Array<[string, DiffBlock[], Record<string, unknown>, string]>)(
-      '%s: the line is the title alone, as before',
-      async (_name, blocks, options, title) => {
-         const { cx } = await askedAbout(editWith(blocks), options);
-         expect(approvalLinesIn(cx)).toEqual([approvalText(title)]);
+   it('an empty list of blocks: the line is the title alone, as before', async () => {
+      const { cx } = await askedAbout(editWith([]));
+      expect(approvalLinesIn(cx)).toEqual([approvalText('Create /repo/new.ts')]);
+   });
+
+   it(
+      'a create claim on a path that is found: the line holds the diff against the file',
+      async () => {
+         const { pieces } = await lineOf([{ path: '/repo/new.ts', oldText: null, newText: 'x' }], {
+            lstat: lstatOf({ '/repo/new.ts': 'found' }).lstat,
+            read:  readOf({ '/repo/new.ts': 'file text' }).read,
+         });
+         expect(pieces).toStrictEqual([
+            { kind: 'paragraph', text: 'Approval needed: `Edit /repo/new.ts`' },
+            { kind: 'paragraph', text: '`/repo/new.ts`' },
+            { kind: 'fence', length: 3, body: replaceBody('/repo/new.ts', 'file text', 'x') },
+         ]);
       },
    );
 });

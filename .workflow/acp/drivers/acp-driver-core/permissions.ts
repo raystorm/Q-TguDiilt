@@ -55,7 +55,7 @@ export interface ToolCallTable {
    note(update: ToolCallUpdate, announced: boolean): UnrequestedCall | undefined;
    /**
     * Builds the report for a permission request and marks its call as asked. `meta` is the request's
-    * own top-level `_meta`, which the policy's mapping may read.
+    * own top-level `_meta`, which the policy's mappings may read.
     */
    report(request: ToolCallUpdate, meta?: unknown): ToolCallReport;
    clear(): void;
@@ -165,20 +165,52 @@ function mappedBlocks(map: AcpPolicy['diffBlocksOf'], record: CallRecord, meta: 
    catch { return []; }
 }
 
+const isWrite = (value: unknown): value is NonNullable<ToolCallReport['write']> =>
+   'replace' === value || 'whole' === value || 'append' === value;
+
+/**
+ * What the policy's write method says about a record, checked: the write only when it is exactly one of the
+ * three, and the join only for an append whose join has two strings. Anything else, or a throw, gives
+ * nothing. The throw is swallowed so that no text of it can leak.
+ */
+function writeFields(
+   writeOf: AcpPolicy['writeOf'], record: CallRecord, meta: unknown,
+): Pick<ToolCallReport, 'write' | 'appendJoin'> {
+   if (undefined === writeOf) { return {}; }
+   try {
+      const said: unknown = writeOf(record.rawInput, meta);
+      if (null === said || 'object' !== typeof said) { return {}; }
+      const { write, appendJoin } = said as { write?: unknown; appendJoin?: unknown };
+      if (!isWrite(write)) { return {}; }
+      if ('append' !== write) { return { write }; }
+      const { afterNewline, otherwise } = (appendJoin ?? {}) as { afterNewline?: unknown; otherwise?: unknown };
+      return 'string' === typeof afterNewline && 'string' === typeof otherwise
+         ? { write, appendJoin: { afterNewline, otherwise } }
+         : { write };
+   }
+   catch { return {}; }
+}
+
 /** The report for a record. The title is never used as the command. */
-function buildReport(record: CallRecord, map: AcpPolicy['diffBlocksOf'], meta: unknown): ToolCallReport {
+function buildReport(
+   record: CallRecord, map: AcpPolicy['diffBlocksOf'], writeOf: AcpPolicy['writeOf'], meta: unknown,
+): ToolCallReport {
    const report: ToolCallReport = { kind: kindOf(record.kind), title: record.title ?? '' };
    const command = commandOf(record.rawInput);
    const paths   = pathsOf(record);
    const diff    = diffOf(record);
-   // The agent's own blocks win; the mapping is asked only when it sent none.
+   const { write, appendJoin } = writeFields(writeOf, record, meta);
+   // The agent's own blocks win; the mapping is asked only when it sent none. An append never uses them:
+   // whether one holds the whole file or the added text is not known.
    const own     = usableBlocks((record.content ?? []).filter(entry => 'diff' === entry.type));
-   const blocks  = 0 < own.length ? own : mappedBlocks(map, record, meta);
+   const blocks  = 0 < own.length && 'append' !== write ? own : mappedBlocks(map, record, meta);
    if (undefined !== command)         { report.command  = command; }
    if (0 < paths.length)              { report.paths    = paths; }
    if (undefined !== diff)            { report.diff     = diff; }
    if (undefined !== record.rawInput) { report.rawInput = record.rawInput; }
    if (0 < blocks.length) { report.diffBlocks = blocks; }
+   if (undefined !== write)      { report.write      = write; }
+   if (undefined !== appendJoin) { report.appendJoin = appendJoin; }
    return report;
 }
 
@@ -202,7 +234,9 @@ export function turnUpdateOf(message: ToolCallUpdate): TurnUpdate | undefined {
    return update;
 }
 
-export function createToolCallTable(diffBlocksOf?: AcpPolicy['diffBlocksOf']): ToolCallTable {
+export function createToolCallTable(
+   diffBlocksOf?: AcpPolicy['diffBlocksOf'], writeOf?: AcpPolicy['writeOf'],
+): ToolCallTable {
    const calls    = new Map<string, CallRecord>();
    const asked    = new Set<string>();
    const reported = new Set<string>();
@@ -226,7 +260,7 @@ export function createToolCallTable(diffBlocksOf?: AcpPolicy['diffBlocksOf']): T
          const record = merge(calls.get(id), request);
          calls.delete(id);
          asked.add(id);
-         return { ...(usable(id) ? { id } : {}), ...buildReport(record, diffBlocksOf, meta) };
+         return { ...(usable(id) ? { id } : {}), ...buildReport(record, diffBlocksOf, writeOf, meta) };
       },
 
       clear() {

@@ -13,12 +13,16 @@ import { DriverNotInCatalogError } from '../../drivers/errors.js';
 import type { DriverCatalog } from '../../drivers/driver-catalog.js';
 import {
    gateToolCall,
-   type DiffBlock, type DriverResult, type ExecuteOptions, type ToolCallDecision, type ToolCallOutcome,
-   type ToolCallReport, type TurnEnd, type TurnUpdate,
+   type AppendJoin, type DiffBlock, type DriverResult, type ExecuteOptions, type ToolCallDecision,
+   type ToolCallOutcome, type ToolCallReport, type TurnEnd, type TurnUpdate,
 } from '../../drivers/governed-driver.js';
 import type { DispatchResult, DispatchSubstitution } from '../../modelResolver/types.js';
-import { makeDriver } from '../../drivers/acp-driver-core/__tests__/acp-driver.helpers.js';
-import { SESSION } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
+import {
+   createDiagnostics, fakeAgents, makeDriver,
+} from '../../drivers/acp-driver-core/__tests__/acp-driver.helpers.js';
+import { SESSION, scriptFor } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
+import { createKiroAcpDriver } from '../../drivers/kiro-driver-acp.js';
+import type { ReadFile } from '../agent/read-file.js';
 import type { UnsafeSetting } from '../../drivers/acp-driver-core/types.js';
 import type { GovernanceRule } from '../../governance/types.js';
 import { HANDOFF_PATH, MESSAGE_PATH, STATUS_DIR, parseProfileNames } from '../workflow-command.js';
@@ -257,6 +261,47 @@ export const fsError = (code: string) => Object.assign(new Error(code), { code }
 /** The `lstat` of every test: no path exists, so no test depends on the real file system. */
 const notFound: Lstat = () => Promise.reject(fsError('ENOENT'));
 
+/** The reader of every test: no file can be read, as `notFound` finds no path. */
+const nothingToRead: ReadFile = () => Promise.reject(fsError('ENOENT'));
+
+/**
+ * What a fake reader serves for a path: a text, bytes, `{ size }` bytes of `a`, or a failure to
+ * throw.
+ */
+type Served = string | Uint8Array | { size: number } | Error;
+
+/**
+ * A fake reader that serves each path from `files` as the file system's reader does: the file from
+ * its start, or its last `limit` bytes, never more than `limit`. A path that is not listed cannot
+ * be read (`ENOENT`). `asked` holds every request, in order.
+ */
+export function readOf(files: Record<string, Served> = {}) {
+   const asked: Array<{ path: string; part: 'whole' | 'end'; limit: number }> = [];
+   const read: ReadFile = async (path, part, limit) => {
+      asked.push({ path, part, limit });
+      const served = Object.hasOwn(files, path) ? files[path] : fsError('ENOENT');
+      if (served instanceof Error) { throw served; }
+      const bytes = 'string' === typeof served ? new TextEncoder().encode(served)
+         : served instanceof Uint8Array ? served
+         : new Uint8Array(Math.min(served.size, limit)).fill(0x61);
+      return 'whole' === part
+         ? bytes.subarray(0, limit) : bytes.subarray(Math.max(0, bytes.length - limit));
+   };
+   return { read, asked };
+}
+
+/** A fake reader that serves `text` for every path, but only once `release` is called. */
+export function readHeld(text = 'old text') {
+   const hold  = deferred();
+   const asked: Array<{ path: string; part: 'whole' | 'end'; limit: number }> = [];
+   const read: ReadFile = async (path, part, limit) => {
+      asked.push({ path, part, limit });
+      await hold.promise;
+      return new TextEncoder().encode(text);
+   };
+   return { read, asked, release: () => hold.resolve() };
+}
+
 /**
  * A fake `lstat` that answers each path from `answers`: `found`, or the error code to fail with.
  * A path that is not listed is not found. `asked` holds every path it was called with, in order.
@@ -303,9 +348,13 @@ export function makeAgent(overrides: any = {})
    const workDir = overrides.workDir ?? join(tmpdir(), 'acp-test-no-work-dir');
    // Default: no path exists. A key given as `undefined` keeps the real `lstat`.
    const lstat = Object.hasOwn(overrides, 'lstat') ? overrides.lstat : notFound;
+   // Default: `/work`. A key given as `undefined` keeps the real folder, the process's.
+   const cwd = Object.hasOwn(overrides, 'cwd') ? overrides.cwd : '/work';
+   // Default: no file can be read. A key given as `undefined` keeps the real reader.
+   const read = Object.hasOwn(overrides, 'read') ? overrides.read : nothingToRead;
    const agent = createAgent({
       catalog, resolver, sessionStore, logger, governance, profileNames,
-      workDir, lstat, protocolVersion: PROTOCOL_VERSION,
+      workDir, lstat, cwd, read, protocolVersion: PROTOCOL_VERSION,
    });
    // Most tests operate on an initialized boundary. `initialize` flips the
    // internal flag synchronously (before its first await), so the guard tests
@@ -1005,3 +1054,178 @@ export async function askedAbout(report: ToolCallReport, options: Record<string,
 export const isApprovalLine = (update: any): boolean =>
    'agent_message_chunk' === update?.sessionUpdate && 'string' === typeof update.content?.text
    && update.content.text.trim().startsWith('Approval needed:');
+
+/** The diff items of an ask's content. */
+export const diffsOf = (content: any[]) => content.filter(item => 'diff' === item.type);
+
+/** The agent title block of an ask's content for the title `Edit a.ts`, which `editWith` gives. */
+export const TITLE_BLOCK = {
+   type: 'content', content: { type: 'text', text: 'Agent\'s description: Edit a.ts' },
+};
+
+/** What Kiro 2.22.0 puts before the added text of an append: the join the Kiro driver reports. */
+export const KIRO_JOIN: AppendJoin = { afterNewline: '\n', otherwise: '\n\n' };
+
+/** A whole-file write of `path`: a block with no old text, and the write `whole`. */
+export const overwriteOf = (path = '/repo/a.ts', newText = 'new text'): ToolCallReport =>
+   editWith([{ path, oldText: null, newText }], { paths: [path], write: 'whole' });
+
+/**
+ * An append of `text` to `path`, as the Kiro driver reports one: the added text as a block with no
+ * old text, the write `append` and Kiro's join. A `join` of `null` is a driver that gives none.
+ */
+export const appendOf = (
+   path = '/repo/a.ts', text = 'appended line', join: AppendJoin | null = KIRO_JOIN,
+): ToolCallReport => editWith(
+   [{ path, oldText: null, newText: text }],
+   { paths: [path], write: 'append', ...(null === join ? {} : { appendJoin: join }) },
+);
+
+const NOT_SHOWN = 'Current content not shown';
+const named     = (label: string, path?: string) =>
+   undefined === path ? label : `${label} for \`${path}\``;
+
+/**
+ * The fixed sentences of the chat line, in the words the user approved. With a `path` the sentence
+ * names it in a code span, as it does when the ask has more than one path.
+ */
+export const SENTENCES = {
+   binary:   (path?: string) => `${named(NOT_SHOWN, path)}: the file is binary.`,
+   large:    (path?: string) => `${named(NOT_SHOWN, path)}: the file is larger than 256 KiB.`,
+   largeEnd: (path?: string) =>
+      `${named(NOT_SHOWN, path)}: the end of the file is larger than 256 KiB.`,
+   unread:   (code?: string, path?: string) =>
+      `${named(NOT_SHOWN, path)}: the file could not be read${
+         undefined === code ? '' : ` (${code})`}.`,
+   url:      (path?: string) => `${named(NOT_SHOWN, path)}: the path is a URL, which is not read.`,
+   joined:   (path?: string) =>
+      `${named('Line break assumed', path)}: the new text is shown on a new line, `
+      + 'with no empty line before it. The agent may join it differently.',
+};
+
+/** A chat line read as markdown: paragraphs, and fenced blocks. */
+export type Piece = { kind: 'paragraph'; text: string }
+   | { kind: 'fence'; length: number; body: string };
+
+const closes = (line: string, length: number) => /^`+$/.test(line) && length <= line.length;
+
+/**
+ * Reads a chat line as markdown: paragraphs split at blank lines, and fenced blocks that a line of
+ * backticks at least as long as the opening one closes. A fence never closed holds the rest.
+ */
+export function parseLine(text: string): Piece[] {
+   const pieces: Piece[] = [];
+   const lines = text.split('\n');
+   let held: string[] = [];
+   const endParagraph = () => {
+      if (0 < held.length) { pieces.push({ kind: 'paragraph', text: held.join('\n') }); }
+      held = [];
+   };
+   let index = 0;
+   while (index < lines.length) {
+      const line = lines[index++];
+      if (/^`{3,}$/.test(line)) {
+         endParagraph();
+         const body: string[] = [];
+         while (index < lines.length && !closes(lines[index], line.length)) {
+            body.push(lines[index++]);
+         }
+         index++;
+         pieces.push({ kind: 'fence', length: line.length, body: body.join('\n') });
+      }
+      else if ('' === line.trim()) { endParagraph(); }
+      else { held.push(line); }
+   }
+   endParagraph();
+   return pieces;
+}
+
+/** The body of the fenced block of a replace. */
+export const replaceBody = (path: string, oldText: string, newText: string) =>
+   [`--- ${path}`, oldText, `+++ ${path}`, newText].join('\n');
+
+/** The pieces of the one chat line an ask sent. */
+export function linePieces(cx: Cx): Piece[] {
+   const lines = approvalLinesIn(cx);
+   expect(lines).toHaveLength(1);
+   return parseLine(lines[0]);
+}
+
+/**
+ * What Kiro's V3 server reports at initialize, and the options it offers with a permission
+ * request.
+ */
+const V3 = {
+   protocolVersion: 1, authMethods: [],
+   agentCapabilities: {
+      sessionCapabilities: { list: {} }, _meta: { kiro: { extensionMethods: ['_kiro/example'] } },
+   },
+};
+const KIRO_OPTIONS = [
+   { optionId: 'accept',        name: 'Allow',        kind: 'allow_once' },
+   { optionId: 'always-accept', name: 'Always allow', kind: 'allow_always' },
+   { optionId: 'reject',        name: 'Deny',         kind: 'reject_once' },
+   { optionId: 'always-reject', name: 'Always deny',  kind: 'reject_always' },
+];
+
+/** The empty block Kiro v3 sends on the update just before its request. */
+const EMPTY = { type: 'diff', path: '', oldText: '', newText: '' };
+
+/** What a source of blocks gives back for one ask. */
+export interface Asked {
+   request:  any;
+   detail:   any;
+   cx:       Cx;
+   logger:   { entries: LogEntry[] };
+   records?: unknown[];
+}
+export type Source = (
+   block: DiffBlock, lstat: Lstat, extra?: Record<string, unknown>,
+) => Promise<Asked>;
+
+/**
+ * One edit as the recorded Kiro v3 flow sends it (a stream card, the empty block, then the request
+ * with the tool id in its `_meta`), through the real Kiro driver, asked about by the service. A
+ * block with no old text is a whole-file write, or an append when `tool` says `fs_append`.
+ * `extra` goes to `makeAgent`.
+ */
+export async function kiroEdit(
+   block: DiffBlock, lstat: Lstat, extra: Record<string, unknown> = {},
+   tool: 'str_replace' | 'fs_write' | 'fs_append' =
+      null === block.oldText ? 'fs_write' : 'str_replace',
+): Promise<Asked> {
+   const { agents, connect } = fakeAgents(1);
+   const agent = agents[0];
+   agent.respond('initialize', () => V3);
+   const logger      = createLogger();
+   const diagnostics = createDiagnostics();
+   const driver      = createKiroAcpDriver({ connect, logger, diagnostics });
+   const rawInput    = null === block.oldText
+      ? { path: block.path, text: block.newText }
+      : { path: block.path, oldStr: block.oldText, newStr: block.newText };
+   const script = scriptFor(agent, []);
+   const id     = 'edit_toolu_01';
+   agent.respond('session/prompt', async () => {
+      await script.call({
+         toolCallId: id, title: 'Edit', kind: 'edit', status: 'pending',
+         locations: [{ path: block.path }], rawInput, _meta: { kiro: { toolOrigin: 'default' } },
+      });
+      await script.update({ toolCallId: id, status: 'pending', content: [EMPTY] });
+      await script.ask(
+         { toolCallId: id, status: 'pending', title: 'Replace in File' }, KIRO_OPTIONS,
+         { kiro: { toolId: tool } },
+      );
+      return { stopReason: 'end_turn' };
+   });
+   const cx   = createCx({ permission: reject });
+   const made = makeAgent({ driver, logger, lstat, ...extra });
+   const { sessionId } = await made.agent.newSession(newSessionArgs());
+   await made.agent.prompt({ sessionId, ...textParam('go') }, cx);
+   const closing = driver.close();
+   agent.exit(0);
+   await closing;
+   return {
+      cx, logger, records: diagnostics.records,
+      request: requestsOf(cx)[0].params.toolCall, detail: detailsOf(cx)[0].params.update,
+   };
+}

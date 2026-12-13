@@ -214,11 +214,15 @@ describe('create or edit', () => {
       expect(title).toBe('Edit or create /repo/a.ts');
    });
 
-   it.each(['src/a.ts', './a.ts', '../a.ts'])(
-      '[H] a relative path is an edit or create, and is not looked up: %s', async path => {
-         const fake = lstatOf({ [path]: 'found' });
-         expect(await titleWith(fake.lstat, [path])).toBe(`Edit or create ${path}`);
-         expect(fake.asked).toEqual([]);
+   it.each([
+      ['src/a.ts', '/work/src/a.ts'],
+      ['./a.ts', '/work/a.ts'],
+      ['../a.ts', '/a.ts'],
+   ])(
+      '[H] a relative path is looked up in the working folder, and shown as given: %s', async (path, looked) => {
+         const fake = lstatOf({ [looked]: 'found' });
+         expect(await titleWith(fake.lstat, [path])).toBe(`Edit ${path}`);
+         expect(fake.asked).toEqual([looked]);
       },
    );
 

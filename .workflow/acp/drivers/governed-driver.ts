@@ -20,6 +20,15 @@ export interface DiffBlock {
    newText: string;
 }
 
+/**
+ * What a driver puts before the added text of an append: `afterNewline` when the file's text ends in a
+ * newline, `otherwise` in every other case, an empty file included. For display only.
+ */
+export interface AppendJoin {
+   afterNewline: string;
+   otherwise:    string;
+}
+
 export interface ToolCallReport {
    /** The agent's id for the call, when the driver has one. */
    id?:       string;
@@ -31,6 +40,13 @@ export interface ToolCallReport {
    rawInput?: unknown;
    /** The agent's diff blocks, or what its driver's policy maps from the raw input. Left out when none. */
    diffBlocks?: DiffBlock[];
+   /**
+    * Which write the call is, when its driver knows: a replace of part of a file, a write of the whole
+    * file, or an append. For display only: governance never reads it. Left out when none.
+    */
+   write?:      'replace' | 'whole' | 'append';
+   /** For an append, what is put before the added text. For display only: governance never reads it. */
+   appendJoin?: AppendJoin;
 }
 
 export type ToolCallDecision = 'approve' | 'deny';

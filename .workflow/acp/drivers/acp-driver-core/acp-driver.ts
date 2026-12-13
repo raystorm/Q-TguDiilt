@@ -412,7 +412,8 @@ export function createAcpDriver(deps: AcpDriverDeps): Driver {
       failed.catch(() => undefined);
 
       const turn: Turn = {
-         text: '', calls: createToolCallTable(policy?.diffBlocksOf?.bind(policy)), active: undefined,
+         text: '', active: undefined,
+         calls: createToolCallTable(policy?.diffBlocksOf?.bind(policy), policy?.writeOf?.bind(policy)),
       };
       const state: ProcState = {
          handle, turn, sessionId: '', model: undefined, options: [], unsafeOn: [], warnings: [],

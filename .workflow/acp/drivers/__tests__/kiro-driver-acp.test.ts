@@ -8,9 +8,12 @@ import {
    APPROVE_BY_DEFAULT, ASK_BY_DEFAULT, deny, playTurn,
 } from '../acp-driver-core/__tests__/permissions.helpers.js';
 import { evaluateToolCall } from '../../governance/engine.js';
+import type { GovernanceConfig } from '../../governance/types.js';
 import { declaresToolCallGovernance } from '../governed-driver.js';
 import type { ToolCallReport } from '../governed-driver.js';
-import { KIRO_ARGS, KIRO_COMMAND, createKiroAcpDriver, kiroDiffBlocks } from '../kiro-driver-acp.js';
+import {
+   KIRO_APPEND_JOIN, KIRO_ARGS, KIRO_COMMAND, createKiroAcpDriver, kiroDiffBlocks, kiroWrite,
+} from '../kiro-driver-acp.js';
 
 /** What Kiro's V3 server reports at initialize: extension methods and a session list capability. */
 const capabilities = (extensionMethods: unknown, list: unknown) => ({
@@ -205,7 +208,9 @@ describe('Kiro diff blocks', () => {
     * input, an update brings the empty block, and the request holds the tool id in its top-level
     * `_meta`. `fields` changes what the stream announces.
     */
-   async function reportOf(rawInput: unknown, meta: unknown, fields: object = {}): Promise<ToolCallReport> {
+   async function reportOf(
+      rawInput: unknown, meta: unknown, fields: object = {}, title = 'Replace in File',
+   ): Promise<ToolCallReport> {
       const { driver, agents } = makeKiro();
       const { reports } = await playTurn(driver, agents[0], async ({ call, update, ask }) => {
          await call({
@@ -213,7 +218,7 @@ describe('Kiro diff blocks', () => {
             locations: [{ path: '/r/a.ts' }], rawInput, _meta: { kiro: { toolOrigin: 'default' } }, ...fields,
          });
          await update({ toolCallId: 'edit_toolu_01', status: 'pending', content: [EMPTY] });
-         const toolCall = { toolCallId: 'edit_toolu_01', status: 'pending', title: 'Replace in File' };
+         const toolCall = { toolCallId: 'edit_toolu_01', status: 'pending', title };
          await ask(toolCall, KIRO_OPTIONS, meta);
       }, deny);
       return reports[0];
@@ -234,9 +239,11 @@ describe('Kiro diff blocks', () => {
       expect(report.diffBlocks).toStrictEqual([{ path: '/r/new.ts', oldText: null, newText: 'hello' }]);
    });
 
-   it('[H] an append gives no block, and the raw input still holds the text', async () => {
+   it('[H] an append is shown as the added text, and the raw input still holds the text', async () => {
       const report = await reportOf({ path: '/r/a.ts', text: 'more' }, via('fs_append'));
-      expect(report).not.toHaveProperty('diffBlocks');
+      expect(report.diffBlocks).toStrictEqual([{ path: '/r/a.ts', oldText: null, newText: 'more' }]);
+      expect(report.write).toBe('append');
+      expect(report.appendJoin).toStrictEqual({ afterNewline: '\n', otherwise: '\n\n' });
       expect(report.rawInput).toEqual({ path: '/r/a.ts', text: 'more' });
    });
 
@@ -320,7 +327,7 @@ describe('Kiro diff blocks', () => {
       const rawInput = { ...REPLACE, replace_all: false };
       expect(await reportOf(rawInput, via('str_replace'))).toStrictEqual({
          id: 'edit_toolu_01', kind: 'edit', title: 'Replace in File', paths: ['/r/a.ts'], rawInput,
-         diffBlocks: [{ path: '/r/a.ts', oldText: 'one', newText: 'two' }],
+         diffBlocks: [{ path: '/r/a.ts', oldText: 'one', newText: 'two' }], write: 'replace',
       });
    });
 
@@ -340,19 +347,23 @@ describe('Kiro diff blocks', () => {
       ]);
    });
 
-   it('[H] the tool id only picks how the raw input is shown: the rest of the report is unchanged', async () => {
+   it('[H] the tool id only picks the write and the blocks: the rest of the report is unchanged', async () => {
       const rawInput = { command: 'rm -rf x' };
       const replace  = await reportOf(rawInput, via('str_replace'));
+      const other    = await reportOf(rawInput, via('run_command'));
+      const { write, ...rest } = replace;
       expect(replace).not.toHaveProperty('diffBlocks');
-      expect(replace).toStrictEqual(await reportOf(rawInput, via('run_command')));
+      expect(write).toBe('replace');
+      expect(other).not.toHaveProperty('write');
+      expect(rest).toStrictEqual(other);
    });
 
-   it('[H] a write tool id with no stream record gives no block and no new keys', async () => {
+   it('[H] a write tool id with no stream record gives the write, no block and no other new key', async () => {
       const { driver, agents } = makeKiro();
       const { reports } = await playTurn(driver, agents[0], async ({ ask }) => {
          await ask({ toolCallId: 'w1', status: 'pending', title: 'Write File' }, KIRO_OPTIONS, via('fs_write'));
       }, deny);
-      expect(reports).toStrictEqual([{ id: 'w1', kind: 'other', title: 'Write File' }]);
+      expect(reports).toStrictEqual([{ id: 'w1', kind: 'other', title: 'Write File', write: 'whole' }]);
    });
 
    it('[H] the empty block sent before the ask leaves no trace', async () => {
@@ -380,9 +391,10 @@ describe('Kiro diff blocks', () => {
 
    it('[H] a mapped block is display only: nothing governance reads changes', async () => {
       const mapped = await reportOf(REPLACE, via('str_replace'));
-      const plain  = await reportOf(REPLACE, via('fs_append'));
-      const { diffBlocks, ...rest } = mapped;
+      const plain  = await reportOf(REPLACE, via('run_command'));
+      const { diffBlocks, write, ...rest } = mapped;
       expect(diffBlocks).toHaveLength(1);
+      expect(write).toBe('replace');
       expect(rest).toStrictEqual(plain);
       expect(evaluateToolCall(ASK_BY_DEFAULT, mapped))
          .toStrictEqual(evaluateToolCall(ASK_BY_DEFAULT, plain));
@@ -390,6 +402,209 @@ describe('Kiro diff blocks', () => {
 
    it('[H] a v3 edit with no locations is still denied as missing paths', async () => {
       const report = await reportOf(REPLACE, via('str_replace'), { locations: undefined });
+      expect(report.diffBlocks).toHaveLength(1);
+      expect(report).not.toHaveProperty('paths');
+      expect(evaluateToolCall(APPROVE_BY_DEFAULT, report))
+         .toMatchObject({ action: 'deny', reason: 'missing_paths' });
+   });
+
+   const APPEND = { path: '/r/a.ts', text: 'more' };
+   const JOIN   = { afterNewline: '\n', otherwise: '\n\n' };
+   /** Raw input that holds every key a write could be read from. */
+   const EVERY_KEY = { path: '/r/a.ts', oldStr: 'one', newStr: 'two', text: 'more' };
+
+   it.each<[string, unknown, object, string | undefined]>([
+      ['a replace tool id',                       via('str_replace'),   {},                          'replace'],
+      ['a write tool id',                         via('fs_write'),      {},                          'whole'],
+      ['an append tool id',                       via('fs_append'),     {},                          'append'],
+      ['another tool id',                         via('run_command'),   {},                          undefined],
+      ['a read tool id',                          via('fs_read'),       {},                          undefined],
+      ['a replace tool id in another case',       via('Str_Replace'),   {},                          undefined],
+      ['an append tool id in capitals',           via('FS_APPEND'),     {},                          undefined],
+      ['an append tool id with a space before',   via(' fs_append'),    {},                          undefined],
+      ['an append tool id with a space after',    via('fs_append '),    {},                          undefined],
+      ['an empty tool id',                        via(''),              {},                          undefined],
+      ['a number as the tool id',                 via(42),              {},                          undefined],
+      ['null as the tool id',                     via(null),            {},                          undefined],
+      ['a list as the tool id',                   via(['fs_append']),   {},                          undefined],
+      ['null as the kiro entry',                  { kiro: null },       {},                          undefined],
+      ['no tool id',                              { kiro: {} },         {},                          undefined],
+      ['no kiro entry',                           { other: {} },        {},                          undefined],
+      ['no _meta at all',                         undefined,            {},                          undefined],
+      ['a tool id found only on the stream',      undefined,            { _meta: via('fs_append') }, undefined],
+   ])('[H] with %s the report\'s write comes from the request\'s tool id alone',
+      async (_label, meta, fields, write) => {
+         const report = await reportOf(EVERY_KEY, meta, fields);
+         expect(report.write).toBe(write);
+         expect('write' in report).toBe(undefined !== write);
+         expect('appendJoin' in report).toBe('append' === write);
+      },
+   );
+
+   it('[H] an append has Kiro\'s join', async () => {
+      expect((await reportOf(EVERY_KEY, via('fs_append'))).appendJoin).toStrictEqual(JOIN);
+      expect(KIRO_APPEND_JOIN).toStrictEqual(JOIN);
+   });
+
+   it.each(['str_replace', 'fs_write'])('[H] a call with the tool id %s has no join', async toolId => {
+      expect(await reportOf(EVERY_KEY, via(toolId))).not.toHaveProperty('appendJoin');
+   });
+
+   it('[H] the join of an append is Kiro\'s, whatever the raw input holds', async () => {
+      const rawInput = { ...APPEND, write: 'replace', appendJoin: { afterNewline: 'x', otherwise: 'y' } };
+      const report   = await reportOf(rawInput, via('fs_append'));
+      expect(report.write).toBe('append');
+      expect(report.appendJoin).toStrictEqual(JOIN);
+   });
+
+   it.each<[string, unknown]>([
+      ['text',                                     'more'],
+      ['an empty text',                            ''],
+      ['text with line breaks and a final newline', 'a\r\nb\n'],
+   ])('[H] an append of %s is shown as the added text, unchanged, with no old text', async (_label, text) => {
+      const report = await reportOf({ path: '/r/a.ts', text }, via('fs_append'));
+      expect(report.diffBlocks).toStrictEqual([{ path: '/r/a.ts', oldText: null, newText: text }]);
+   });
+
+   it('an extra key of an append\'s raw input is not in its block', async () => {
+      const report = await reportOf({ ...APPEND, oldStr: 'o', extra: 'x' }, via('fs_append'));
+      expect(report.diffBlocks).toStrictEqual([{ path: '/r/a.ts', oldText: null, newText: 'more' }]);
+   });
+
+   it.each<[string, unknown]>([
+      ['no path',               { text: 'more' }],
+      ['an empty path',         { ...APPEND, path: '' }],
+      ['a space-only path',     { ...APPEND, path: '  ' }],
+      ['a number as the path',  { ...APPEND, path: 42 }],
+      ['no text',               { path: '/r/a.ts' }],
+      ['a number as text',      { ...APPEND, text: 42 }],
+      ['null as text',          { ...APPEND, text: null }],
+      ['a string as raw input', '/r/a.ts'],
+      ['null as raw input',     null],
+      ['a list as raw input',   ['/r/a.ts']],
+      ['no raw input',          undefined],
+   ])('[H] an append with %s gives no block, and the write and the join stay', async (_label, rawInput) => {
+      const report = await reportOf(rawInput, via('fs_append'));
+      expect(report).not.toHaveProperty('diffBlocks');
+      expect(report.write).toBe('append');
+      expect(report.appendJoin).toStrictEqual(JOIN);
+   });
+
+   it('[H] the recorded append flow: the added text is the block, with the write and the join', async () => {
+      const { driver, agents } = makeKiro();
+      const rawInput = { path: '/r/a.ts', text: 'appended line' };
+      const consent  = { capability: 'fs_write', resource: 'a.ts', askType: 'implicit', workspaceRoot: '/r' };
+      const { reports } = await playTurn(driver, agents[0], async ({ call, update, ask }) => {
+         await call({
+            toolCallId: 'append_toolu_01', title: 'Append to File', kind: 'edit', status: 'pending',
+            locations: [{ path: '/r/a.ts' }], rawInput: { path: '/r/a.ts' },
+            _meta: { kiro: { toolOrigin: 'default' } },
+         });
+         await update({ toolCallId: 'append_toolu_01', status: 'pending', rawInput, content: [EMPTY] });
+         const toolCall = { toolCallId: 'append_toolu_01', status: 'pending', title: 'Append to File' };
+         await ask(toolCall, KIRO_OPTIONS, { kiro: { toolId: 'fs_append', consent } });
+      }, deny);
+      expect(reports).toStrictEqual([{
+         id: 'append_toolu_01', kind: 'edit', title: 'Append to File', paths: ['/r/a.ts'], rawInput,
+         diffBlocks: [{ path: '/r/a.ts', oldText: null, newText: 'appended line' }],
+         write: 'append', appendJoin: JOIN,
+      }]);
+   });
+
+   it('[H] the recorded v3 create reports the whole-file write and its block', async () => {
+      const report = await reportOf(WRITE, via('fs_write'), { locations: [{ path: '/r/new.ts' }] }, 'Write File');
+      expect(report).toStrictEqual({
+         id: 'edit_toolu_01', kind: 'edit', title: 'Write File', paths: ['/r/new.ts'], rawInput: WRITE,
+         diffBlocks: [{ path: '/r/new.ts', oldText: null, newText: 'hello' }], write: 'whole',
+      });
+   });
+
+   /** The recorded v2 shape: the agent's own block, and a request that names its tool. */
+   async function v2Report(toolId: string, rawInput: unknown): Promise<ToolCallReport> {
+      const { driver, agents } = makeKiro();
+      const own = { type: 'diff', path: '/r/sample.txt', oldText: 'line two', newText: 'line two changed' };
+      const { reports } = await playTurn(driver, agents[0], async ({ call, ask }) => {
+         await call({
+            toolCallId: 'v2-edit', kind: 'edit', title: 'Editing sample.txt', status: 'pending',
+            locations: [{ path: '/r/sample.txt', line: 2 }], content: [own], rawInput,
+         });
+         await ask({ toolCallId: 'v2-edit', title: 'Editing sample.txt' }, KIRO_OPTIONS, via(toolId));
+      }, deny);
+      return reports[0];
+   }
+
+   it('[H] the recorded v2 replace reports the agent\'s own block and the write', async () => {
+      const report = await v2Report('str_replace', { path: '/r/sample.txt', oldStr: 'x', newStr: 'y' });
+      expect(report.diffBlocks).toStrictEqual([
+         { path: '/r/sample.txt', oldText: 'line two', newText: 'line two changed' },
+      ]);
+      expect(report.write).toBe('replace');
+   });
+
+   it('[H] a v2 append reports the mapped block, not the agent\'s own, and the write', async () => {
+      const report = await v2Report('fs_append', { path: '/r/sample.txt', text: 'more' });
+      expect(report.diffBlocks).toStrictEqual([{ path: '/r/sample.txt', oldText: null, newText: 'more' }]);
+      expect(report.write).toBe('append');
+      expect(report.diff).toBe('--- /r/sample.txt\nline two\n+++ /r/sample.txt\nline two changed');
+   });
+
+   it.each<[string, string, unknown, unknown, string | undefined]>([
+      ['a replace tool id on a call titled as an append', 'Append to File', APPEND, via('str_replace'), 'replace'],
+      ['no tool id on a call titled as a write',          'Write File',     APPEND, undefined,         undefined],
+      ['a write tool id and raw input that names an append and a join', 'Write File',
+         { ...APPEND, write: 'append', appendJoin: JOIN }, via('fs_write'), 'whole'],
+      ['another tool id on a call titled as an append',   'Append to File', APPEND, via('run_command'), undefined],
+   ])('[H] with %s nothing the agent wrote picks the write', async (_label, title, rawInput, meta, write) => {
+      const report = await reportOf(rawInput, meta, {}, title);
+      expect(report.write).toBe(write);
+      expect(report).not.toHaveProperty('appendJoin');
+   });
+
+   it('an append tool id with no stream record gives the write and the join, and nothing else', async () => {
+      const { driver, agents } = makeKiro();
+      const { reports } = await playTurn(driver, agents[0], async ({ ask }) => {
+         const toolCall = { toolCallId: 'a1', status: 'pending', title: 'Append to File' };
+         await ask(toolCall, KIRO_OPTIONS, via('fs_append'));
+      }, deny);
+      expect(reports).toStrictEqual([
+         { id: 'a1', kind: 'other', title: 'Append to File', write: 'append', appendJoin: JOIN },
+      ]);
+   });
+
+   it.each<[string, unknown]>([
+      ['a number', 42], ['null', null], ['a string', 'fs_append'], ['a list', ['fs_append']],
+      ['true', true], ['an empty object', {}], ['absent', undefined],
+   ])('[H] the write method gives nothing and does not throw for _meta that is %s', (_label, meta) => {
+      expect(kiroWrite(EVERY_KEY, meta)).toBeUndefined();
+   });
+
+   it.each<[string, unknown]>([
+      ['absent', undefined], ['null', null], ['a number', 42], ['a string', 'text'], ['a list', []],
+      ['one that names another write and a join', { write: 'replace', appendJoin: { afterNewline: 'x' } }],
+   ])('[H] the write method does not read the raw input: %s', (_label, rawInput) => {
+      expect(kiroWrite(rawInput, via('fs_append'))).toStrictEqual({ write: 'append', appendJoin: JOIN });
+   });
+
+   it('[H] an append\'s block, write and join are display only: the rest of the report is unchanged', async () => {
+      const appended = await reportOf(APPEND, via('fs_append'));
+      const plain    = await reportOf(APPEND, via('run_command'));
+      const { diffBlocks, write, appendJoin, ...rest } = appended;
+      expect(diffBlocks).toHaveLength(1);
+      expect(write).toBe('append');
+      expect(appendJoin).toStrictEqual(JOIN);
+      expect(rest).toStrictEqual(plain);
+   });
+
+   it.each<[string, GovernanceConfig]>([
+      ['default ask', ASK_BY_DEFAULT], ['default approve', APPROVE_BY_DEFAULT],
+   ])('[H] an append\'s block, write and join change no decision under %s', async (_label, config) => {
+      const appended = await reportOf(APPEND, via('fs_append'));
+      const plain    = await reportOf(APPEND, via('run_command'));
+      expect(evaluateToolCall(config, appended)).toStrictEqual(evaluateToolCall(config, plain));
+   });
+
+   it('[H] a v3 append with no locations is still denied as missing paths', async () => {
+      const report = await reportOf(APPEND, via('fs_append'), { locations: undefined });
       expect(report.diffBlocks).toHaveLength(1);
       expect(report).not.toHaveProperty('paths');
       expect(evaluateToolCall(APPROVE_BY_DEFAULT, report))

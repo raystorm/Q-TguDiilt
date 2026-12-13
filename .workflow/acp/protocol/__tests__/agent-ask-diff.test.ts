@@ -1,34 +1,26 @@
 import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import {
-   createDiagnostics, fakeAgents,
-} from '../../drivers/acp-driver-core/__tests__/acp-driver.helpers.js';
-import { scriptFor } from '../../drivers/acp-driver-core/__tests__/permissions.helpers.js';
 import { useTempDir, writeFile } from '../../drivers/__tests__/catalog-fixtures.js';
 import { call, gate, update } from '../../drivers/__tests__/fake-governed-driver.js';
 import type { DiffBlock, ToolCallReport } from '../../drivers/governed-driver.js';
-import { createKiroAcpDriver } from '../../drivers/kiro-driver-acp.js';
 import type { Lstat } from '../agent/ask-title.js';
 import {
-   allow, approvalLinesIn, approvalText, askedAbout, begin, cardIds, createCx, createDriverSpy,
-   createLogger, createScriptedDriver, deferred, detailsOf, editReport, editWith, eventsOf, fsError,
-   isApprovalLine, isAskDetail, lastTitled, lstatHeld, lstatOf, makeAgent, newSessionArgs, playScript,
-   reject, requestsOf, runTurn, textParam, updatesOf, type Cx, type LogEntry,
+   SENTENCES, TITLE_BLOCK, allow, approvalLinesIn, approvalText, askedAbout, begin, cardIds,
+   createCx, createDriverSpy, createScriptedDriver, deferred, detailsOf, diffsOf, editReport,
+   editWith, eventsOf, fsError, isApprovalLine, isAskDetail, kiroEdit, lastTitled, linePieces,
+   lstatHeld, lstatOf, playScript, readOf, reject, requestsOf, runTurn, updatesOf, type Cx,
+   type LogEntry, type Source,
 } from './agent.helpers.js';
 
 const BLOCK: DiffBlock = { path: '/repo/new.ts', oldText: 'one', newText: 'two' };
 
-/** What an ask's content holds for `BLOCK` and for the agent title "Edit a.ts". */
-const DIFF        = { type: 'diff', path: '/repo/new.ts', oldText: 'one', newText: 'two' };
-const TITLE_BLOCK = { type: 'content', content: { type: 'text', text: 'Agent\'s description: Edit a.ts' } };
+/** What an ask's content holds for `BLOCK`. */
+const DIFF = { type: 'diff', path: '/repo/new.ts', oldText: 'one', newText: 'two' };
 
 const OLD_CANARY    = 'CANARY-OLD-3c4d';
 const NEW_CANARY    = 'CANARY-NEW-5e6f';
 const LOOKUP_CANARY = 'CANARY-LOOKUP-1a2b';
-
-/** The diff items of an ask's content. */
-const diffsOf = (content: any[]) => content.filter(item => 'diff' === item.type);
 
 /** A lookup that finds `path`. */
 const found = (path = '/repo/new.ts') => lstatOf({ [path]: 'found' }).lstat;
@@ -37,97 +29,40 @@ const found = (path = '/repo/new.ts') => lstatOf({ [path]: 'found' }).lstat;
 const failsWith = (code?: string) => (): Lstat => () =>
    Promise.reject(Object.assign(new Error(LOOKUP_CANARY), undefined === code ? {} : { code }));
 
-/** What Kiro's V3 server reports at initialize, and the options it offers with a permission request. */
-const V3 = {
-   protocolVersion: 1, authMethods: [],
-   agentCapabilities: {
-      sessionCapabilities: { list: {} }, _meta: { kiro: { extensionMethods: ['_kiro/example'] } },
-   },
-};
-const KIRO_OPTIONS = [
-   { optionId: 'accept',        name: 'Allow',        kind: 'allow_once' },
-   { optionId: 'always-accept', name: 'Always allow', kind: 'allow_always' },
-   { optionId: 'reject',        name: 'Deny',         kind: 'reject_once' },
-   { optionId: 'always-reject', name: 'Always deny',  kind: 'reject_always' },
-];
-
-/** The empty block Kiro v3 sends on the update just before its request. */
-const EMPTY = { type: 'diff', path: '', oldText: '', newText: '' };
-
-/** What a source of blocks gives back for one ask. */
-interface Asked {
-   request:  any;
-   detail:   any;
-   cx:       Cx;
-   logger:   { entries: LogEntry[] };
-   records?: unknown[];
-}
-type Source = (block: DiffBlock, lstat: Lstat) => Promise<Asked>;
-
-/**
- * One edit as the recorded Kiro v3 flow sends it (a stream card, the empty block, then the request
- * with the tool id in its `_meta`), through the real Kiro driver, asked about by the service.
- */
-async function kiroEdit(block: DiffBlock, lstat: Lstat): Promise<Asked> {
-   const { agents, connect } = fakeAgents(1);
-   const agent = agents[0];
-   agent.respond('initialize', () => V3);
-   const logger      = createLogger();
-   const diagnostics = createDiagnostics();
-   const driver      = createKiroAcpDriver({ connect, logger, diagnostics });
-   const creates     = null === block.oldText;
-   const rawInput    = creates
-      ? { path: block.path, text: block.newText }
-      : { path: block.path, oldStr: block.oldText, newStr: block.newText };
-   const script = scriptFor(agent, []);
-   const id     = 'edit_toolu_01';
-   agent.respond('session/prompt', async () => {
-      await script.call({
-         toolCallId: id, title: 'Edit', kind: 'edit', status: 'pending', locations: [{ path: block.path }],
-         rawInput, _meta: { kiro: { toolOrigin: 'default' } },
-      });
-      await script.update({ toolCallId: id, status: 'pending', content: [EMPTY] });
-      await script.ask(
-         { toolCallId: id, status: 'pending', title: 'Replace in File' }, KIRO_OPTIONS,
-         { kiro: { toolId: creates ? 'fs_write' : 'str_replace' } },
-      );
-      return { stopReason: 'end_turn' };
-   });
-   const cx   = createCx({ permission: reject });
-   const made = makeAgent({ driver, logger, lstat });
-   const { sessionId } = await made.agent.newSession(newSessionArgs());
-   await made.agent.prompt({ sessionId, ...textParam('go') }, cx);
-   const closing = driver.close();
-   agent.exit(0);
-   await closing;
-   return {
-      cx, logger, records: diagnostics.records,
-      request: requestsOf(cx)[0].params.toolCall, detail: detailsOf(cx)[0].params.update,
-   };
-}
-
 /** The two ways a block reaches the service: the agent's own block, and Kiro's mapped block. */
-const SOURCES: Array<[string, Source]> = [
-   ['an agent block', (block, lstat) => askedAbout(
+const SOURCES: Array<[string, Source, string]> = [
+   ['an agent block', (block, lstat, extra = {}) => askedAbout(
       editWith([block], { paths: [block.path], rawInput: { path: block.path, text: block.newText } }),
-      { lstat },
-   )],
-   ['a Kiro edit', kiroEdit],
+      { lstat, ...extra },
+   ), 'Edit'],
+   // Kiro reports a whole-file write, so a path that is found reads Overwrite.
+   ['a Kiro edit', kiroEdit, 'Overwrite'],
 ];
 
 /** Every path or lookup on which a create claim is sent, with the title the ask shows. */
-const CASES: Array<[string, string, (path: string) => Lstat, string]> = [
+const SENT: Array<[string, string, (path: string) => Lstat, string]> = [
    ['a missing path', '/repo/a.ts', () => lstatOf().lstat, 'Create /repo/a.ts'],
-   ['a relative path', 'src/a.ts', () => lstatOf().lstat, 'Edit or create src/a.ts'],
-   ['a file URL', 'file:///repo/a.ts', () => lstatOf().lstat, 'Edit or create file:///repo/a.ts'],
-   ['a lookup that fails with EACCES', '/repo/a.ts', failsWith('EACCES'), 'Edit or create /repo/a.ts'],
-   ['a lookup that fails with ELOOP', '/repo/a.ts', failsWith('ELOOP'), 'Edit or create /repo/a.ts'],
-   ['a lookup that fails with ENOTDIR', '/repo/a.ts', failsWith('ENOTDIR'), 'Edit or create /repo/a.ts'],
-   ['a lookup that fails with no code', '/repo/a.ts', failsWith(), 'Edit or create /repo/a.ts'],
+];
+
+/**
+ * Every path or lookup that holds a create claim back, with the title and the sentence the ask
+ * shows.
+ */
+const HELD: Array<[string, string, (path: string) => Lstat, string, string]> = [
+   ['a file URL', 'file:///repo/a.ts', () => lstatOf().lstat, 'Edit or create file:///repo/a.ts',
+      SENTENCES.url()],
+   ['a lookup that fails with EACCES', '/repo/a.ts', failsWith('EACCES'),
+      'Edit or create /repo/a.ts', SENTENCES.unread('EACCES')],
+   ['a lookup that fails with ELOOP', '/repo/a.ts', failsWith('ELOOP'),
+      'Edit or create /repo/a.ts', SENTENCES.unread('ELOOP')],
+   ['a lookup that fails with ENOTDIR', '/repo/a.ts', failsWith('ENOTDIR'),
+      'Edit or create /repo/a.ts', SENTENCES.unread('ENOTDIR')],
+   ['a lookup that fails with no code', '/repo/a.ts', failsWith(), 'Edit or create /repo/a.ts',
+      SENTENCES.unread()],
    ['a lookup that rejects with a string', '/repo/a.ts', () => () => Promise.reject(LOOKUP_CANARY),
-      'Edit or create /repo/a.ts'],
+      'Edit or create /repo/a.ts', SENTENCES.unread()],
    ['a lookup that throws a string', '/repo/a.ts', () => () => { throw LOOKUP_CANARY; },
-      'Edit or create /repo/a.ts'],
+      'Edit or create /repo/a.ts', SENTENCES.unread()],
 ];
 
 describe('an ask for an edit carries its diff', () => {
@@ -244,8 +179,17 @@ describe('an ask for an edit carries its diff', () => {
       },
    );
 
+   it(
+      '[H] a block with an old text on a relative path is sent with the path resolved',
+      async () => {
+         const block: DiffBlock = { path: 'src/a.ts', oldText: 'one', newText: 'two' };
+         const { request } = await askedAbout(editWith([block]));
+         expect(diffsOf(request.content))
+            .toStrictEqual([{ type: 'diff', ...block, path: '/work/src/a.ts' }]);
+      },
+   );
+
    it.each([
-      ['a relative path', { path: 'src/a.ts', oldText: 'one', newText: 'two' }],
       ['a file URL', { path: 'file:///repo/a.ts', oldText: 'one', newText: 'two' }],
       ['a path with a double slash', { path: '/repo//a.ts', oldText: 'one', newText: 'two' }],
       ['CRLF line breaks', { path: '/repo/a.ts', oldText: 'a\r\nb', newText: 'c\r\nd' }],
@@ -355,20 +299,25 @@ describe('an ask for an edit carries its diff', () => {
    });
 });
 
-describe.each(SOURCES)('a create claim from %s', (_source, run) => {
-   it('[H] is not sent when the path is found, and the raw input stays', async () => {
-      const path = '/repo/a.ts';
-      const { request, detail, cx } = await run(
-         { path, oldText: null, newText: 'x' }, lstatOf({ [path]: 'found' }).lstat,
-      );
-      expect(request.title).toBe('Edit /repo/a.ts');
-      expect(request).not.toHaveProperty('content');
-      expect(detail).not.toHaveProperty('content');
-      expect(approvalLinesIn(cx)).toEqual([approvalText('Edit /repo/a.ts')]);
-      expect(request.rawInput.rawInput).toStrictEqual({ path, text: 'x' });
-   });
+describe.each(SOURCES)('a create claim from %s', (_source, run, verb) => {
+   it(
+      '[H] is read when the path is found, and shown against the file; the raw input stays',
+      async () => {
+         const path = '/repo/a.ts';
+         const { request, detail, cx } = await run(
+            { path, oldText: null, newText: 'x' }, lstatOf({ [path]: 'found' }).lstat,
+            { read: readOf({ [path]: 'file text' }).read },
+         );
+         expect(request.title).toBe(`${verb} /repo/a.ts`);
+         expect(diffsOf(request.content))
+            .toStrictEqual([{ type: 'diff', path, oldText: 'file text', newText: 'x' }]);
+         expect(detail.content).toStrictEqual(request.content);
+         expect(approvalLinesIn(cx)[0]).toContain('file text');
+         expect(request.rawInput.rawInput).toStrictEqual({ path, text: 'x' });
+      },
+   );
 
-   it.each(CASES)(
+   it.each(SENT)(
       '[H] is sent, and the lookup\'s error text stays out: %s',
       async (_name, path, lookup, title) => {
          const block = { path, oldText: null, newText: 'NEW-TEXT' };
@@ -380,20 +329,42 @@ describe.each(SOURCES)('a create claim from %s', (_source, run) => {
          expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(LOOKUP_CANARY);
       },
    );
+
+   it('[H] on a relative path is judged there, and sent with the path resolved', async () => {
+      const block = { path: 'src/a.ts', oldText: null, newText: 'NEW-TEXT' };
+      const { request } = await run(block, lstatOf().lstat);
+      expect(diffsOf(request.content))
+         .toStrictEqual([{ type: 'diff', ...block, path: '/work/src/a.ts' }]);
+   });
+
+   it.each(HELD)(
+      '[H] is held back with a sentence, and the lookup\'s error text stays out: %s',
+      async (_name, path, lookup, title, sentence) => {
+         const block = { path, oldText: null, newText: 'NEW-TEXT' };
+         const { request, detail, cx, logger } = await run(block, lookup(path));
+         expect(request.title).toBe(title);
+         for (const sent of [request, detail]) { expect(sent).not.toHaveProperty('content'); }
+         expect(linePieces(cx)).toStrictEqual([
+            { kind: 'paragraph', text: `Approval needed: \`${title}\`` },
+            { kind: 'paragraph', text: sentence },
+         ]);
+         expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(LOOKUP_CANARY);
+      },
+   );
 });
 
 describe('which blocks are sent', () => {
    it.each([
-      ['found: not sent', { '/repo/a.ts': 'found' }, false],
-      ['missing: sent', {}, true],
-   ])('an absent old text acts as null: %s', async (_name, answers, sent) => {
+      ['found: read and shown', { '/repo/a.ts': 'found' }, 'file text'],
+      ['missing: sent', {}, null],
+   ])('an absent old text acts as null: %s', async (_name, answers, oldText) => {
       const block = { path: '/repo/a.ts', newText: 'x' } as unknown as DiffBlock;
       const { request } = await askedAbout(
-         editWith([block], { paths: ['/repo/a.ts'] }), { lstat: lstatOf(answers).lstat },
+         editWith([block], { paths: ['/repo/a.ts'] }),
+         { lstat: lstatOf(answers).lstat, read: readOf({ '/repo/a.ts': 'file text' }).read },
       );
-      expect(diffsOf(request.content ?? [])).toStrictEqual(
-         sent ? [{ type: 'diff', path: '/repo/a.ts', oldText: null, newText: 'x' }] : [],
-      );
+      expect(diffsOf(request.content))
+         .toStrictEqual([{ type: 'diff', path: '/repo/a.ts', oldText, newText: 'x' }]);
    });
 
    it('an empty old text is not a create claim: it is sent when the path is found', async () => {
@@ -420,7 +391,7 @@ describe('which blocks are sent', () => {
    );
 
    it(
-      '[H] each block is judged by its own path, and only the found create claim is left out',
+      '[H] each block is judged by its own path: the found one is read, the one that cannot be judged says why',
       async () => {
          const blocks: DiffBlock[] = [
             { path: '/repo/found.ts',   oldText: null,  newText: 'f' },
@@ -431,12 +402,18 @@ describe('which blocks are sent', () => {
          ];
          const { lstat } = lstatOf({ '/repo/found.ts': 'found', '/repo/denied.ts': 'EACCES' });
          const { request, cx } = await askedAbout(
-            editWith(blocks, { paths: ['/repo/other.ts'] }), { lstat },
+            editWith(blocks, { paths: ['/repo/other.ts'] }),
+            { lstat, read: readOf({ '/repo/found.ts': 'file text' }).read },
          );
-         expect(diffsOf(request.content)).toStrictEqual(
-            blocks.slice(1).map(block => ({ type: 'diff', ...block })),
-         );
-         expect(JSON.stringify(cx.calls)).not.toContain('/repo/found.ts');
+         expect(diffsOf(request.content)).toStrictEqual([
+            { type: 'diff', path: '/repo/found.ts', oldText: 'file text', newText: 'f' },
+            { type: 'diff', ...blocks[1] },
+            { type: 'diff', ...blocks[2] },
+            { type: 'diff', ...blocks[3], path: '/work/src/relative.ts' },
+         ]);
+         expect(linePieces(cx)[1]).toStrictEqual({
+            kind: 'paragraph', text: SENTENCES.unread('EACCES', '/repo/denied.ts'),
+         });
       },
    );
 
@@ -497,7 +474,7 @@ describe('which blocks are sent', () => {
       const FILE_CANARY = 'CANARY-FILE-CONTENT-7a8b';
 
       it(
-         '[H] a found file and a dangling link are not sent, a missing path is, and no file is read',
+         '[H] a found file is read and shown, a dangling link says why, a missing path is a create claim',
          async () => {
             const dir      = dirOf();
             const existing = writeFile(join(dir, 'exists.txt'), FILE_CANARY);
@@ -507,12 +484,17 @@ describe('which blocks are sent', () => {
             const blocks: DiffBlock[] = [existing, dangling, missing]
                .map(path => ({ path, oldText: null, newText: 'new' }));
             const { request, cx, logger } = await askedAbout(
-               editWith(blocks, { paths: [missing] }), { lstat: undefined },
+               editWith(blocks, { paths: [missing] }), { lstat: undefined, read: undefined },
             );
             expect(request.title).toBe(`Create ${missing}`);
-            expect(diffsOf(request.content))
-               .toStrictEqual([{ type: 'diff', path: missing, oldText: null, newText: 'new' }]);
-            expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(FILE_CANARY);
+            expect(diffsOf(request.content)).toStrictEqual([
+               { type: 'diff', path: existing, oldText: FILE_CANARY, newText: 'new' },
+               { type: 'diff', path: missing, oldText: null, newText: 'new' },
+            ]);
+            expect(linePieces(cx)[1]).toStrictEqual({
+               kind: 'paragraph', text: SENTENCES.unread('ENOENT', dangling),
+            });
+            expect(JSON.stringify(logger.entries)).not.toContain(FILE_CANARY);
          },
       );
    });

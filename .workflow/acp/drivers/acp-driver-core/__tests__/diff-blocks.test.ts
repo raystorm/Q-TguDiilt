@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk';
 import { evaluateToolCall } from '../../../governance/engine.js';
 import type { GovernanceConfig } from '../../../governance/types.js';
@@ -7,29 +7,12 @@ import { createToolCallTable } from '../permissions.js';
 import type { AcpPolicy } from '../types.js';
 import { createDiagnostics, makeDriver } from './acp-driver.helpers.js';
 import {
-   APPROVE_BY_DEFAULT, ASK_BY_DEFAULT, approve, playTurn, runTurn,
+   APPROVE_BY_DEFAULT, ASK_BY_DEFAULT, MAPPED, ONE_BLOCK, ONE_DIFF, ONE_ENTRY, RAW_INPUT, approve, block, entry,
+   mappingOf, playTurn, runTurn,
 } from './permissions.helpers.js';
-
-/** A diff as the agent sends it, and as the report keeps it. */
-const entry = (path: string, oldText: string | null, newText: string) =>
-   ({ type: 'diff', path, oldText, newText });
-const block = (path: string, oldText: string | null, newText: string): DiffBlock =>
-   ({ path, oldText, newText });
 
 /** The empty block Kiro v3 sends on the update just before its request. */
 const BLANK = entry('', '', '');
-
-const ONE_ENTRY = entry('/r/a.ts', 'one', 'two');
-const ONE_BLOCK = block('/r/a.ts', 'one', 'two');
-/** What governance reads for `ONE_ENTRY`: the flattened text. */
-const ONE_DIFF  = '--- /r/a.ts\none\n+++ /r/a.ts\ntwo';
-
-const MAPPED    = block('/r/m.ts', 'old', 'new');
-const RAW_INPUT = { path: '/r/m.ts', oldStr: 'old', newStr: 'new' };
-
-/** A mapping that returns `result` and keeps its calls. */
-const mappingOf = (result: unknown) =>
-   vi.fn((_rawInput: unknown, _meta: unknown): unknown => result);
 
 /** Paths that say nothing. `undefined` means the block has no path at all. */
 const BLANK_PATHS: Array<[string, unknown]> = [

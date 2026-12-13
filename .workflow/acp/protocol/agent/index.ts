@@ -24,6 +24,7 @@ import type { PromptRequest, ContentBlock, NewSessionRequest } from '@agentclien
 import { TurnInProgressError, boundaryErrorKind } from '../errors.js';
 import { UpdateSink, createUpdateSink } from '../update-sink.js';
 import { Lstat } from './ask-title.js';
+import type { ReadFile } from './read-file.js';
 import { LoopState, paragraph, stopLine } from './loop-stops.js';
 import { SESSION_UPDATE, createToolCalls } from './tool-calls.js';
 import { textUpdate, createTurnRunner } from './turn.js';
@@ -55,6 +56,16 @@ export interface AgentDeps {
    workDir?:        string;
    /** Tells an edit of a new file from an existing one. Default: the file system's `lstat`. */
    lstat?:          Lstat;
+   /**
+    * What a relative path in an ask is resolved against. Default: the working directory of the
+    * process, taken when the ask is made. The driver starts the agent there; the `cwd` of IntelliJ's
+    * own `session/new` is ignored.
+    */
+   cwd?:            string;
+   /**
+    * Gives the bytes of a file, or of its end, to show an edit against. Default: the file system's.
+    */
+   read?:           ReadFile;
    protocolVersion: number;
 }
 
@@ -75,7 +86,7 @@ export function createAgent(deps: AgentDeps) {
    let sessionSeq = 0;
    let initialized = false;
    const { ask, handleToolCall, denyAfterTurn } = createToolCalls({
-      governance, logger, lstat: deps.lstat,
+      governance, logger, lstat: deps.lstat, cwd: deps.cwd, read: deps.read,
    });
    const runTurn = createTurnRunner({ logger, handleToolCall, denyAfterTurn });
    const { applyActivation, governedDriver, releaseDriverSession } = createActivation({

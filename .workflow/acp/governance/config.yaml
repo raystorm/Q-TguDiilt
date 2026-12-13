@@ -43,6 +43,10 @@ governance:
       action: approve
     - pattern: "npm run test*"
       action: approve
+    - pattern: "npm vitest run *"
+      action: approve
+    - pattern: "npx vitest run *"
+      action: approve
     - pattern: "npx tsc --noEmit"
       action: approve
     - pattern: "npm list*"
@@ -110,6 +114,8 @@ governance:
     - pattern: "fgrep *"
       action: approve
     - pattern: "ag *"
+      action: approve
+    - pattern: "md5sum *"
       action: approve
     # `uniq in out` writes its second argument as a file, like a `>` redirect.
     # Two or more arguments ask. `uniq -c file` and `uniq -f 1 file` also ask

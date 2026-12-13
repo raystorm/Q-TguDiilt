@@ -2,14 +2,12 @@
 
 The ACP driver core is the shared `Driver` that talks the Agent Client
 Protocol (ACP) to a downstream agent such as Kiro or Copilot. Here the
-service is the ACP client and the agent is the server. The code lives in
-`.workflow/acp/drivers/acp-driver-core/`.
+service is the ACP client and the agent is the server.
 A concrete driver is a thin file: it supplies the agent's launch command
 line and, optionally, checks for that agent. Everything else is shared,
 and the core contains no agent-specific code.
 
-The Kiro and Copilot drivers (`drivers/kiro-driver-acp.ts` and
-`drivers/copilot-driver-acp.ts`) are the shipped drivers, and the
+The Kiro and Copilot drivers are the shipped drivers, and the
 examples to copy for a new ACP agent.
 
 ## A driver over the core
@@ -165,11 +163,18 @@ arrives:
   `{ path, oldText, newText }` in the agent's order. A block is usable
   when it has a path to show and a string new text. Its old text is a
   string, `null` or absent (read as none); any other type drops the
-  block. When the agent sent no usable block for the call, the driver
-  policy's `diffBlocksOf` is asked instead (see "Driver policy and
-  unsafe settings"). The key is left out when there are none. Neither
-  the blocks nor the mapping change `paths` or the diff text, and
-  governance never reads them.
+  block. When the agent sent no usable block for the call, or the call
+  is an append, the driver policy's `diffBlocksOf` is asked instead (see
+  "Driver policy and unsafe settings"). The agent's own blocks are not
+  used for an append, because whether one holds the whole file or only
+  the added text is not known. The key is left out when there are none.
+  Neither the blocks nor the mapping change `paths` or the diff text,
+  and governance never reads them.
+- Write: the report carries `write` (`replace`, `whole` or `append`)
+  and, for an append, `appendJoin`, for display only. They come from
+  the policy's `writeOf`, also when the agent's own blocks win. The
+  keys are left out when there is none. They change neither `paths`,
+  the diff text nor the blocks, and governance never reads them.
 - Answering: the handler is called once per request and the answer is sent
   after it settles. `approve` selects the first `allow_once` option and
   `deny` the first `reject_once`, by kind only, never by id or name. An
@@ -313,8 +318,8 @@ The Windows tree-kill path is best effort and untested.
 
 ## Driver policy and unsafe settings
 
-`AcpDriverDeps.policy` (`AcpPolicy`) holds two optional checks and one
-optional mapping. The checks return a refusal reason or nothing:
+`AcpDriverDeps.policy` (`AcpPolicy`) holds two optional checks and two
+optional mappings. The checks return a refusal reason or nothing:
 `verifyInitialize` (before `session/new`) and `verifySession` (before the
 prompt). A refusal ends the process, creates no session, and its text is
 the error message (log reason `verify_refused`). An abort seen after
@@ -339,9 +344,26 @@ or what governance decides. The Kiro driver names the tool by
   replaced part: the old text and the new text.
 - `fs_write` (`path`, `text`) gives a block with no old text and the
   new content.
-- `fs_append` and every other tool give none. An appended text is not
-  the file's new content, so a block would say the file becomes that
-  text.
+- `fs_append` (`path`, `text`) gives a block with no old text and only
+  the text it adds. That is not the file's new content: whoever shows
+  the block puts it after the end of the file.
+- Every other tool gives none.
+
+The second mapping, `writeOf(rawInput, meta)`, is for display only too:
+it says which write a call is, so that the service can tell an
+overwrite or an append from a replace. It gets the same two arguments
+and is asked for every permission request. The core keeps an object
+whose `write` is exactly `replace`, `whole` or `append`, and, for an
+append, its `appendJoin` when both parts are strings: `afterNewline`,
+what the agent puts before the added text when the file ends in a
+newline, and `otherwise`, what it puts there in every other case, an
+empty file included. Anything else, or a throw, means no write, and
+nothing is logged. The mapping cannot change `paths`, the diff text or
+what governance decides. The Kiro driver reads `_meta.kiro.toolId` only,
+exactly: `str_replace` is `replace`, `fs_write` is `whole`, and
+`fs_append` is `append` with the join `\n` after a file that ends in
+`\n` and `\n\n` otherwise (seen on Kiro 2.22.0). Any other id gives
+none, and the raw input never picks the write or the join.
 
 `AcpDriverDeps.unsafeSettings` is a list of `UnsafeSetting` (`name`,
 `optionId`, `values`). The core refuses at `session/new` when one is on,
@@ -394,7 +416,7 @@ process id of the agent.
 ## Diagnostic records
 
 The core records failures of the agent through the `diagnostics` seam
-(`Diagnostics` in `shared/diagnostic-log.ts`: an optional `path` and a
+(`Diagnostics`: an optional `path` and a
 `record(data)` that never throws). The seam is required. The entry point
 creates the real one; tests pass a fake. The fields of a record and the
 meaning of its kind are in "Diagnostic log" in `service-boundary.md`.
@@ -442,7 +464,6 @@ The values are in the code.
   handle that records kills and stdin closes and lets a test control the
   exit and the stderr feed. Fake timers drive every deadline; nothing
   waits in real time.
-- Helper files are named `*.helpers.ts`; test files use hyphens.
 - A small test-owned stub agent runs as a real process, with scripted
   misbehaviour (exit before initialize, ignoring SIGTERM, leaving
   children behind, garbage on stdout, stderr floods), to test real
