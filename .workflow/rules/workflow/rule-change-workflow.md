@@ -16,8 +16,8 @@ Planner → TestDesigner (if needed) → PromptEngineer (rules) → Documentor (
 
 1. **Planner:** Write user story for rule change
 2. **TestDesigner (if needed):** Determine if validation scenarios needed (usually skip for rules)
-3. **PromptEngineer:** Edit rules files directly + create/update documentation
-4. **Documentor:** Create/update documentation files (if PE didn't already)
+3. **PromptEngineer:** Edit rules files directly + move explanatory content out for the Documentor
+4. **Documentor:** Write moved content, or create/update documentation files
 5. **Enforcer:** Validate rules changes and documentation
 6. **Documentor:** Create commit message for both rules and docs
 
@@ -30,14 +30,15 @@ When modifying rules:
 1. **Edit rules files directly** (no Builder handoff)
 2. **Follow rules content guidelines** (operational only, no narrative)
 3. **Run rule change validation** (governance density, contradictions, impact)
-4. **Create/update documentation** (move explanatory content to docs)
-5. **Hand off to Documentor** if additional docs work needed
-6. **Hand off to Enforcer** for validation
+4. **Move explanatory content** (send it in full to the Documentor, to write in the docs)
+5. **Hand off to Documentor** with that content, to be written into the docs
+6. **Hand off to Enforcer** for validation when no content was moved
 
 **PromptEngineer does NOT:**
 - Create Builder prompt for rules changes
 - Hand off to Builder for rules editing
 - Builder is for code implementation, not prompt engineering
+- Write or edit documentation files (the Documentor writes the docs)
 
 ---
 
@@ -46,14 +47,9 @@ When modifying rules:
 When receiving handoff from PromptEngineer:
 
 1. **Review what rules were changed** (from PE handoff)
-2. **Create/update documentation files** (if PE didn't already)
+2. **Create/update documentation files** from the content PE moved out of the rules
 3. **Ensure explanatory content moved from rules to docs**
 4. **Hand off to Enforcer** for validation
-
-**If PE already created docs:**
-- Review for completeness
-- Make minor adjustments if needed
-- Hand off to Enforcer
 
 ---
 
@@ -73,13 +69,13 @@ When validating rule changes:
 
 **PromptEngineer → Documentor handoff MUST include:**
 - What rules were changed (files, sections)
-- What content was moved/extracted (for docs creation)
-- Where docs should be created (path structure)
+- The explanatory content removed from the rules, in full (for the docs)
+- The docs to change: each by a path PE has checked, or marked "new"
 - Validation checklist for Enforcer
 
 **PromptEngineer → Enforcer handoff MUST include:**
 - What rules were changed
-- What documentation was created/updated
+- What documentation was created/updated, or what content was moved out for the Documentor
 - Governance density calculation
 - Contradiction/overlap scan results
 - Impact analysis

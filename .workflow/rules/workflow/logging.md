@@ -112,6 +112,15 @@ else {
 }
 ```
 
+### Re-activation
+
+A profile is re-activated when the log already holds a `profile_activated` event for this
+workflowId and this profile since the last `handoff_sent` whose `context.targetProfile` is this
+profile. A new chat opened from the same changeover file is one case.
+
+- Log only `profile_activated`, with `reactivated: true` added to `context`.
+- Do NOT log `workflow_start`, even when the activation type is handoff.
+
 **After logging, proceed with profile work.**
 
 ---
@@ -223,7 +232,8 @@ The `handoff_sent` event carries:
 
 #### User Note Command
 
-**When user sends `@note [text]`, profile MUST immediately log user_note event:**
+**A line of a user message that starts with `@note` is one note. The profile MUST immediately log
+one user_note event for each note, in one append:**
 
 ```typescript
 fsWrite({
@@ -244,10 +254,16 @@ fsWrite({
 ```
 
 **`@note` behavior:**
+- A note is a log entry and nothing else. The Retrospective picks it up.
+- A message may hold several notes, one per line. Each is logged and acknowledged on its own.
+- A line that does not start with `@note` is a normal message. Answers, approvals and requests
+  on such a line count as usual.
 - Does not trigger profile activation
 - Does not change workflow state
 - Only logs to workflow.log
 - Profile acknowledges: "Note logged: [text]"
+- The profile does not act on a note. It does not offer to draft or fix anything from it, and
+  does not count it as an answer to a pending question or as an approval.
 
 ### User Correction Events
 
@@ -266,6 +282,10 @@ fsWrite({
 ## How to Log
 
 Profiles must use `fsWrite` with `append` command to add JSONL entries to `.amazonq/workflow.log`.
+
+**Newline guard (MANDATORY):** Before each append, check the last character of
+`.amazonq/workflow.log`. If it is not a newline, write a newline first, then the entry. This
+holds for every tool that appends. A missing or empty log needs no check.
 
 **Pattern:**
 ```typescript

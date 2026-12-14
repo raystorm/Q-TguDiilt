@@ -142,6 +142,8 @@ Bullets should be ordered by importance and impact:
   4. **Formatting or incidental changes**  
      (spacing, reorganizing imports, renames that don’t affect behavior)
 
+A bullet marked `!:` goes first, as 2.7 describes. The kinds above order the rest.
+
 This ordering keeps the most important information at the top and makes commits easier to skim.
 
 ---
@@ -195,6 +197,7 @@ Symbols:
 
   * `!:` **Important** - signifies a change that is important or significant,
     such as a security fix, breaking change, or other critical update.
+    A bullet with this symbol goes first in the whole list, ahead of the other bullets.
 
 ```
   * !: This is an important security or other significant change

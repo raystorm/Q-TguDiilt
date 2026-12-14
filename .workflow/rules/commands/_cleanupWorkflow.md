@@ -66,6 +66,15 @@ Delete only the files in `.amazonq/work/status/` whose name ends with
 rm -f .amazonq/work/status/*-<workflowId>.json
 ```
 
+### 5. Empty work/tmp/
+
+Delete the files in `.amazonq/work/tmp/`. Structure markers (`.gitignore`, `.gitkeep`,
+`README.md`) stay.
+
+```bash
+find .amazonq/work/tmp -type f ! -name .gitignore ! -name .gitkeep ! -name README.md -delete
+```
+
 ## Error Handling
 
 Graceful degradation:
@@ -91,6 +100,7 @@ try {
 - [ ] All auto-suspend entries removed from INDEX.md
 - [ ] No orphaned `.tmp` files remain
 - [ ] Status files of the closing workflow deleted
+- [ ] `.amazonq/work/tmp/` holds no temporary files (structure markers stay)
 
 ## HANDOFF.md Exception Handling
 

@@ -115,6 +115,8 @@ Transient, temporary, and working files do NOT require confirmation:
 - Choosing between options ("stick with option 1")
 - Asking follow-up questions
 - General agreement with approach without explicit approval to execute
+- A line that starts with `@note`. A note is only a log entry. Give an approval or an answer on
+  a line without `@note`
 
 ## Files Requiring Confirmation
 - Persistent Workflow Artifacts

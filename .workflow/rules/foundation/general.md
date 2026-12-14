@@ -149,6 +149,18 @@ fsRead({paths: [
 - Writing/modifying files (use appropriate write tools)
 - Files are unrelated and may not all be needed
 - Single file operations
+- A read of a file in the same batch as the command that writes or generates that file. Run the
+  read after the command.
+
+## Temporary Files
+
+- A temporary file goes in `.amazonq/work/tmp/`, never in `/tmp/` or another place outside the
+  project.
+- A profile deletes the temporary files it created when it no longer needs them, and at the
+  latest before its completion message.
+- A temporary file is a Transient Workflow Artifact. It needs no confirmation and no inline diff.
+- Exception: the `.tmp` file of an atomic write stays beside its target, as auto-suspend writes
+  it.
 
 ## Information Classification and Retrieval
 
@@ -274,6 +286,9 @@ Before stating, using, or writing any factual information, classify the informat
 - Keep comments focused on "why" not "what"
 - Update README when adding new features
 - Document API changes and breaking changes
+- **Docs lists**: A profile that lists docs for the Documentor to change (in a story, a note or
+  a changeover file) MUST name each doc by a path it has checked, or mark it "new". It MUST
+  name the section and describe the change in plain terms, without code files.
 - **Line length**: Use natural line breaks, wrap lines between 80-100
   characters for readability in text editors and version control
   - Apply to: documentation, commit messages, user stories, architecture

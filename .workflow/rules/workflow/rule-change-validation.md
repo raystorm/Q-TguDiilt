@@ -98,7 +98,7 @@ Before committing rule changes:
 - [ ] **Impact analysis:** Affected profiles identified
 - [ ] **Cascade risk:** Low or mitigated with phasing
 - [ ] **Single-purpose:** Change addresses one concept
-- [ ] **Documentation:** Explanatory content moved to docs
+- [ ] **Documentation:** Explanatory content moved out of the rules to the Documentor
 
 **If any check fails, revise before committing.**
 

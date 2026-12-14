@@ -134,7 +134,7 @@ When modifying rules files:
 Before adding content to rules:
 - Classify as operational or explanatory
 - Operational → Rules file
-- Explanatory → Documentation file
+- Explanatory → send to the Documentor, to write in the docs
 
 ## Rule Change Validation
 

@@ -10,6 +10,8 @@
 ## Analysis Process
 - Parse JSONL workflow log (see `workflow/logging.md` for format)
 - If `.amazonq/workflow.log` does not exist, report error to user and halt — no analysis is possible without the log
+- A line that holds more than one JSON object is read as several entries and reported as a log
+  integrity finding
 - Group events by workflowId
 - Reconstruct workflow trees (parentId links)
 - Calculate durations from timestamps

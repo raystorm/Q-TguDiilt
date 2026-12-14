@@ -23,18 +23,30 @@ Documentor MUST NOT:
 - introduce new formatting systems not already present in the file.
 - normalize or standardize formatting across files unless explicitly instructed.
 
+### Documentation Content (Governed Rule)
+
+Documentation is conceptual. It explains behavior, key terms, constants and extension points.
+
+Documentor MUST NOT list source files or their paths in documentation.
+Function and constant names MAY appear.
+
+Exceptions:
+- A guide that lives beside the code it describes MAY be implementation-specific.
+- A user doc MAY name a file the reader must run or edit (a command, a configuration file).
+
 ## Documentation Review Process
 
 **MANDATORY before asking for approval:**
 
 1. Draft/Generate documentation content (in-memory)
-   - A draft that needs a file (for example to run `diff`) goes in
-     `.amazonq/work/tmp/`, not in `/tmp`.
    - Write each draft file in one call. Do not build it with many small edits.
+   - A file too large for one call: copy it to `.amazonq/work/tmp/` and edit the copy, in as
+     few calls as the available tools allow.
+   - Run `diff` of a draft against the repository file in its own step, after the draft is
+     written.
    - Show the diff of each draft against the repository file in the chat
      before asking. The draft is not the approved content until the user
      approves the diff.
-   - Delete the drafts after the repository files are written.
 2. **Display full content of each file for user review**
 3. Request user approval
 4. Wait for explicit confirmation
