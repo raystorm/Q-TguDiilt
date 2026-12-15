@@ -5,9 +5,9 @@ import { useTempDir } from '../../drivers/__tests__/catalog-fixtures.js';
 import { call, gate, update } from '../../drivers/__tests__/fake-governed-driver.js';
 import type { AppendJoin, DiffBlock } from '../../drivers/governed-driver.js';
 import {
-   KIRO_JOIN, SENTENCES, TITLE_BLOCK, appendOf, approvalLinesIn, askedAbout, cardIds, detailsOf,
-   diffsOf, editWith, isAskDetail, kiroEdit, linePieces, lstatOf, overwriteOf, playScript, readOf,
-   replaceBody, requestsOf, updatesOf, type Piece,
+   KIRO_JOIN, REASONS, SENTENCES, TITLE_BLOCK, appendOf, approvalLinesIn, askedAbout, cardIds,
+   detailsOf, diffsOf, editWith, groupOf, isAskDetail, kiroEdit, linePieces, linesOf, lstatOf,
+   overwriteOf, playScript, readOf, reasonBlock, replaceBody, requestsOf, updatesOf, type Piece,
 } from './agent.helpers.js';
 
 const PATH  = '/repo/a.ts';
@@ -37,7 +37,8 @@ describe('the diff of an overwrite', () => {
          overwriteOf(), { lstat: found, read: files.read },
       );
       expect(request.title).toBe('Overwrite /repo/a.ts');
-      expect(request.content).toStrictEqual([TITLE_BLOCK, diffOf('old text', 'new text')]);
+      expect(request.content)
+         .toStrictEqual([reasonBlock(), TITLE_BLOCK, diffOf('old text', 'new text')]);
       expect(detail.content).toStrictEqual(request.content);
       expect(linePieces(cx)).toStrictEqual([
          titleOf('Overwrite /repo/a.ts'), ...shownBlock('old text', 'new text'),
@@ -128,7 +129,7 @@ describe('the diff of an overwrite', () => {
          },
       );
       expect(request.content).toStrictEqual([
-         TITLE_BLOCK,
+         reasonBlock(), TITLE_BLOCK,
          diffOf('a1', 'a2', '/repo/a.ts'),
          diffOf(null, 'b2', '/repo/b.ts'),
          diffOf('c1', 'c2', '/repo/c.ts'),
@@ -234,7 +235,7 @@ describe('the diff of an append', () => {
             appendOf(PATH, 'more'), { lstat: found, read: readOf({ [PATH]: lines(1, 7) }).read },
          );
          expect(request.content).toStrictEqual([
-            TITLE_BLOCK, diffOf(lines(3, 7), `${lines(3, 7)}\nmore`),
+            reasonBlock(), TITLE_BLOCK, diffOf(lines(3, 7), `${lines(3, 7)}\nmore`),
          ]);
          expect(detail.content).toStrictEqual(request.content);
          expect(linePieces(cx)).toStrictEqual([
@@ -277,10 +278,11 @@ describe('the diff of an append', () => {
          expect(request.title).toBe('Append /repo/a.ts');
          expect(diffsOf(request.content)).toStrictEqual([diffOf(shown, after)]);
          expect(detail.content).toStrictEqual(request.content);
-         expect(linePieces(cx)).toStrictEqual([
-            titleOf('Append /repo/a.ts'), { kind: 'paragraph', text: SENTENCES.joined() },
-            ...shownBlock(shown, after),
-         ]);
+         const group = linesOf(REASONS.default, SENTENCES.joined());
+         expect(request.content[0]).toStrictEqual(reasonBlock(group));
+         expect(groupOf(cx)).toBe(group);
+         expect(linePieces(cx))
+            .toStrictEqual([titleOf('Append /repo/a.ts'), ...shownBlock(shown, after)]);
       },
    );
 
@@ -291,11 +293,11 @@ describe('the diff of an append', () => {
       const { request, cx } = await askedAbout(
          appendOf(PATH, 'text', join), { lstat: lstatOf().lstat },
       );
+      const group = linesOf(SENTENCES.unread('ENOENT'), REASONS.default);
       expect(request.title).toBe('Append /repo/a.ts');
-      expect(request).not.toHaveProperty('content');
-      expect(linePieces(cx)).toStrictEqual([
-         titleOf('Append /repo/a.ts'), { kind: 'paragraph', text: SENTENCES.unread('ENOENT') },
-      ]);
+      expect(request.content).toStrictEqual([reasonBlock(group)]);
+      expect(groupOf(cx)).toBe(group);
+      expect(linePieces(cx)).toStrictEqual([titleOf('Append /repo/a.ts')]);
    });
 
    it.each([['Kiro\'s join', KIRO_JOIN], ['no join', undefined]])(
@@ -309,7 +311,9 @@ describe('the diff of an append', () => {
          expect(request.title).toBe('Append /repo/a.ts');
          expect(files.asked).toEqual([]);
          expect(Object.keys(request).sort())
-            .toEqual(['kind', 'locations', 'rawInput', 'title', 'toolCallId']);
+            .toEqual(['content', 'kind', 'locations', 'rawInput', 'title', 'toolCallId']);
+         expect(request.content).toStrictEqual([reasonBlock()]);
+         expect(groupOf(cx)).toBe(REASONS.default);
          expect(linePieces(cx)).toStrictEqual([titleOf('Append /repo/a.ts')]);
       },
    );
@@ -326,9 +330,9 @@ describe('the diff of an append', () => {
       const over = await askedAbout(
          appendOf(PATH, text), { lstat: found, read: readOf({ [PATH]: `${file}b` }).read },
       );
-      expect(over.request).not.toHaveProperty('content');
-      expect(linePieces(over.cx)[1])
-         .toStrictEqual({ kind: 'paragraph', text: SENTENCES.largeEnd() });
+      const group = linesOf(SENTENCES.largeEnd(), REASONS.default);
+      expect(over.request.content).toStrictEqual([reasonBlock(group)]);
+      expect(groupOf(over.cx)).toBe(group);
    });
 
    it(
@@ -347,37 +351,37 @@ describe('the diff of an append', () => {
    );
 
    type Served = string | Uint8Array | Error | undefined;
-   const NOTES: Array<[string, boolean, Served, string[], boolean]> = [
-      ['a readable file with Kiro\'s join', true, 'abc\n', [], true],
-      ['a readable file, no join', false, 'abc\n', [SENTENCES.joined()], true],
-      ['a binary file, no join', false, Buffer.from('a\0b\n'), [SENTENCES.binary()], false],
+   /** Each row: the sentences before the cause, those after it, and whether a diff shows. */
+   const NOTES: Array<[string, boolean, Served, string[], string[], boolean]> = [
+      ['a readable file with Kiro\'s join', true, 'abc\n', [], [], true],
+      ['a readable file, no join', false, 'abc\n', [], [SENTENCES.joined()], true],
+      ['a binary file, no join', false, Buffer.from('a\0b\n'), [SENTENCES.binary()], [], false],
       ['a part that is too large, no join', false, 'a'.repeat(262_145),
-         [SENTENCES.largeEnd()], false],
+         [SENTENCES.largeEnd()], [], false],
       ['an unreadable file, no join', false, Object.assign(new Error('x'), { code: 'EACCES' }),
-         [SENTENCES.unread('EACCES')], false],
-      ['a missing file, no join', false, undefined, [SENTENCES.unread('ENOENT')], false],
+         [SENTENCES.unread('EACCES')], [], false],
+      ['a missing file, no join', false, undefined, [SENTENCES.unread('ENOENT')], [], false],
    ];
 
    it.each(NOTES)(
       '[H] the join sentence is shown exactly when its diff is: %s',
-      async (_name, kiro, file, notes, diffShown) => {
+      async (_name, kiro, file, before, after, diffShown) => {
          const files = readOf(undefined === file ? {} : { [PATH]: file });
          const { request, cx } = await askedAbout(
             appendOf(PATH, 'text', kiro ? KIRO_JOIN : null), { lstat: found, read: files.read },
          );
-         const pieces = linePieces(cx);
-         expect(pieces.slice(1, 1 + notes.length))
-            .toStrictEqual(notes.map(text => ({ kind: 'paragraph', text })));
-         expect(pieces).toHaveLength(1 + notes.length + (diffShown ? 2 : 0));
-         expect('content' in request).toBe(diffShown);
+         const group = linesOf(...before, REASONS.default, ...after);
+         expect(groupOf(cx)).toBe(group);
+         expect(request.content[0]).toStrictEqual(reasonBlock(group));
+         expect(linePieces(cx)).toHaveLength(1 + (diffShown ? 2 : 0));
+         expect(diffsOf(request.content)).toHaveLength(diffShown ? 1 : 0);
       },
    );
 
    it('an append to a URL path says it is a URL, and nothing about a join', async () => {
       const { cx } = await askedAbout(appendOf('https://x/a.ts', 'text', null));
-      expect(linePieces(cx)).toStrictEqual([
-         titleOf('Edit or create https://x/a.ts'), { kind: 'paragraph', text: SENTENCES.url() },
-      ]);
+      expect(linePieces(cx)).toStrictEqual([titleOf('Edit or create https://x/a.ts')]);
+      expect(groupOf(cx)).toBe(linesOf(SENTENCES.url(), REASONS.default));
    });
 });
 
@@ -399,10 +403,10 @@ describe('a big file, with the real file system', () => {
 
          const overwrite = await askedAbout(overwriteOf(path), real);
          expect(overwrite.request.title).toBe(`Overwrite ${path}`);
-         expect(overwrite.request).not.toHaveProperty('content');
+         const group = linesOf(SENTENCES.large(), REASONS.default);
+         expect(overwrite.request.content).toStrictEqual([reasonBlock(group)]);
          expect(requestsOf(overwrite.cx)).toHaveLength(1);
-         expect(linePieces(overwrite.cx)[1])
-            .toStrictEqual({ kind: 'paragraph', text: SENTENCES.large() });
+         expect(groupOf(overwrite.cx)).toBe(group);
       },
    );
 });

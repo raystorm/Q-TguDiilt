@@ -637,7 +637,9 @@ The user first sees the specifics (command, paths, diff, parameters),
 then one `Approval needed:` chat line, then the approval request.
 Anything but an explicit Allow is a deny.
 The specifics appear on the call's Card. The title of the line and of the
-request is made by the service, never taken from the agent.
+request is made by the service, never taken from the agent. So are the
+sentences that say why the call asks, one for each cause governance names.
+They come first on the Card and right after the title in the line.
 
 Fail Closed
 : When governance cannot decide safely, the outcome is never approve.  

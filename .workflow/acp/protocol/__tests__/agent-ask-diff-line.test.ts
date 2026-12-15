@@ -5,19 +5,25 @@ import type { DiffBlock } from '../../drivers/governed-driver.js';
 import { approvalLine } from '../agent/ask-title.js';
 import { UPDATE_FAILED_EVENT } from '../update-sink.js';
 import {
-   allow, approvalLinesIn, approvalText, askedAbout, begin, createCx, createScriptedDriver, deferred,
-   editWith, eventsOf, loopRig, loopRoutes, lstatOf, namedTrace, nextLine, openChat,
-   parseLine as parse, readOf, replaceBody, requestsOf, runHandoff, sendPrompt, wait,
+   REASONS, allow, approvalLinesIn, approvalText, askedAbout, begin, createCx,
+   createScriptedDriver, deferred, editWith, eventsOf, loopRig, loopRoutes, lstatOf, namedTrace,
+   nextLine, openChat, parseLine as parse, readOf, replaceBody, requestsOf, runHandoff,
+   sendPrompt, wait,
 } from './agent.helpers.js';
 
 const BLOCK: DiffBlock = { path: '/repo/b.ts', oldText: 'one', newText: 'two' };
 
-/** An edit ask with `blocks`: the one chat line the client was sent, and that line read as markdown. */
+/**
+ * An edit ask with `blocks`: the one chat line the client was sent, and that line read as
+ * markdown. The `group` is the paragraph of sentences after the title; `pieces` are the title and
+ * then each diff, without it.
+ */
 async function lineOf(blocks: DiffBlock[], options: Record<string, unknown> = {}) {
    const asked = await askedAbout(editWith(blocks), options);
    const lines = approvalLinesIn(asked.cx);
    expect(lines).toHaveLength(1);
-   return { ...asked, line: lines[0], pieces: parse(lines[0]) };
+   const [title, group, ...diffs] = parse(lines[0]);
+   return { ...asked, line: lines[0], group, pieces: [title, ...diffs] };
 }
 
 describe('the test\'s own reading of a line', () => {
@@ -41,7 +47,7 @@ describe('the test\'s own reading of a line', () => {
    });
 });
 
-describe('the approval line holds the title, then each diff', () => {
+describe('the approval line holds the title, the group, then each diff', () => {
    it(
       '[H] one text update sits between the detail and the request, with a path and a fence per block',
       async () => {
@@ -49,8 +55,9 @@ describe('the approval line holds the title, then each diff', () => {
             { path: '/repo/new.ts', oldText: null, newText: 'hello\n' },
             BLOCK,
          ];
-         const { line, pieces, cx } = await lineOf(blocks);
+         const { line, group, pieces, cx } = await lineOf(blocks);
          expect(line.startsWith(approvalText('Create /repo/new.ts'))).toBe(true);
+         expect(group).toStrictEqual({ kind: 'paragraph', text: REASONS.default });
          expect(namedTrace(cx, ['c1']).slice(0, 4))
             .toEqual(['card:c1', 'detail:c1', `text:${line}`, 'request:c1']);
          expect(pieces).toStrictEqual([
@@ -76,7 +83,7 @@ describe('the approval line holds the title, then each diff', () => {
       ]));
    });
 
-   it('an empty list of blocks: the line is the title alone, as before', async () => {
+   it('an empty list of blocks: the line is the title and the group alone', async () => {
       const { cx } = await askedAbout(editWith([]));
       expect(approvalLinesIn(cx)).toEqual([approvalText('Create /repo/new.ts')]);
    });

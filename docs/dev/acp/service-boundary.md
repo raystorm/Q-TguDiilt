@@ -755,20 +755,22 @@ never one the agent wrote:
    becomes the card's title base. For a report with no id it is a
    `tool_call` of its own, with an id the service makes
    (`status: 'pending'`); that card gets no outcome, and a report with no
-   id that a rule decides gets no card. The detail update of an edit with
-   diff blocks to send also carries `content` (see "The diff").
+   id that a rule decides gets no card. The detail update also carries
+   `content`: the block of sentences that say why the call asks, and, for
+   an edit with diff blocks to send, the diff blocks (see "Why it asks" and
+   "The diff").
 2. One chat line, as a paragraph of its own: `Approval needed: ` and the
    title in a markdown code span (`approvalLine`). Each line break in the
    title is shown as the two characters `\n`, and the fence is one
    backtick longer than the longest run of backticks in the title, so a
-   command cannot start a second line or close the span. For an edit, the
-   sentences for the diffs that cannot be shown, and then each diff block
-   to send, follow the title (see "The chat line").
+   command cannot start a second line or close the span. The block of
+   sentences follows the title, and then, for an edit, each diff block to
+   send (see "The chat line").
 3. The approval request (`session/request_permission`) with allow/reject
    options. Its `toolCall` holds the same fields as the detail update
-   (`toolCallId`, `kind`, `title`, `locations`, `rawInput`, and `content`
-   when the ask has one), so the IDE shows the same thing whichever
-   message it renders. The exported `ask()` helper (an ask with no tool
+   (`toolCallId`, `kind`, `title`, `locations`, `rawInput` and `content`),
+   so the IDE shows the same thing whichever message it renders. The
+   exported `ask()` helper (an ask with no tool
    call) sends a card of its own, titled with the command or
    `Requested action`, no chat line, and its request names no card.
 
@@ -835,21 +837,47 @@ spelling. A diff block carries the resolved path, which IntelliJ can open. A URL
 resolving it would give a wrong but plausible `<folder>/file:/x`, and it is neither looked up nor
 read. A drive-letter path such as `C:\work\a.ts` has no `://`, so it is an ordinary path.
 
+### Why it asks
+
+Every ask says why. Governance gives the decision its `causes`: one or more codes, each once, in
+the order the engine found them (see `governance-engine.md`). The service maps each code to one
+fixed sentence (`reasonSentence`), so nothing the agent writes can pose as the reason. The
+sentences are listed once, in the user guide (see "Why it asks" in
+[the JetBrains guide](../../user/acp-jetbrains.md#approvals)). A `rule` cause names the label of
+every rule that asked, each in a code span, so a label that holds a backtick or a line break
+cannot break the line. `evaluation_error` is the one code the service sets itself: the engine
+never does.
+
+The sentences of one ask make its block (`askGroup`), in this order: the sentences that say why a
+diff is not shown, the causes in the order governance gave them, then the sentences that say a
+line break was assumed. The block is text in markdown, in one of two forms:
+
+- Lines: one sentence on each line, every line but the last ending with two spaces (a line break
+  in markdown). One sentence is that sentence alone, and the `rule` sentence names its rules
+  inline, separated by commas.
+- Bulleted, when the `rule` cause has `LIST_FROM_LABELS` (5) labels or more: every sentence is a
+  bullet, and the labels are sub-bullets under the `rule` bullet. No line ends with spaces.
+
+The block is the first text of the ask's `content`, in the detail update and in the request, and
+one paragraph of the chat line.
+
 ### The diff
 
-An ask for an edit sends diff blocks as `content`, in the detail update and in the request, the
-same in both. Other kinds send none. A block is one the driver reported (`diffBlocks`, see
+An ask sends `content` in the detail update and in the request, the same in both. Its first item
+is the text block of the sentences (see "Why it asks"). An ask for an edit sends diff blocks after
+it; other kinds send none. A block is one the driver reported (`diffBlocks`, see
 `drivers/EXTENDING.md`) or one the service builds from the file as it is when the ask is made (see
 "The read"). The service reads for display only: nothing it reads reaches the agent, a log or what
 governance decides. The agent's own text is passed on as reported, never trimmed, cut or limited
 in size.
 
-- `content` is the agent's title as a text block, labelled `Agent's description: <title>`, then
-  one `diff` item (`path`, `oldText`, `newText`) per block, in order. The title block is there
-  only when the ask has a block to send and the title has a character other than white space.
-- An ask with nothing to send has no `content` and no title block: its detail update and request
-  have the fields they had before. That covers an edit the driver reported no block for, and one
-  whose blocks could not be shown (see "Why a diff is not shown").
+- `content` is the text block of the sentences, then the agent's title as a text block, labelled
+  `Agent's description: <title>`, then one `diff` item (`path`, `oldText`, `newText`) per block,
+  in order. The title block is there only when the ask has a block to send and the title has a
+  character other than white space.
+- An ask with no diff block to send has the text block of the sentences alone: no title block and
+  no `diff` item. That covers every kind but an edit, an edit the driver reported no block for,
+  and one whose blocks could not be shown (see "Why a diff is not shown").
 - Each block is judged by its own path, resolved as the title does:
   - A block with old text, as a replace has (`''` included), is sent as the driver gave it, with
     the resolved path. It needs no lookup and no read.
@@ -904,8 +932,9 @@ what an edit will change.
 
 ### Why a diff is not shown
 
-When the old text cannot be shown, the chat line carries one sentence for the reason, after the
-title and before any block. The service writes the sentences, never the agent. With more than one
+When the old text cannot be shown, one sentence says why. It is the first part of the block of
+sentences (see "Why it asks"), so the chat line shows it after the title and before the causes,
+and the card shows it first. The service writes the sentences, never the agent. With more than one
 path in the ask, each sentence names its path in a code span, as in "Current content not shown for
 `src/a.ts`: the file is binary." The number follows `READ_CAP_BYTES`.
 
@@ -921,23 +950,24 @@ path in the ask, each sentence names its path in a code span, as in "Current con
   "Current content not shown: the file could not be read."
 - A URL path:
   "Current content not shown: the path is a URL, which is not read."
-- Join assumed (this one comes with the diff, not instead of it):
+- Join assumed (this one comes with the diff, not instead of it, and is the last part of the
+  block, after the causes):
   "Line break assumed: the new text is shown on a new line, with no empty line before it. The agent
   may join it differently."
 
 ### The chat line
 
 - The line is the title paragraph (`Approval needed: ` and the title in
-  a code span). For an edit, each sentence for a diff that cannot be
-  shown follows as a paragraph of its own (see "Why a diff is not
-  shown"), then each block to send as a paragraph with its path in a
-  code span (line breaks in the path shown as `\n`), then a fenced
-  block: `--- path`, the old text, `+++ path` and the new text. A block
-  with no old text has only `+++ path` and the new text. The fence is
-  one backtick longer than the longest run of backticks in the block,
-  and at least three, so the text cannot close it. The text itself is
-  not changed. A sentence holds only fixed words, a system error code
-  and, with several paths, a path in a code span.
+  a code span). The block of sentences follows as one paragraph (see
+  "Why it asks"). For an edit, each block to send follows as a
+  paragraph with its path in a code span (line breaks in the path shown
+  as `\n`), then a fenced block: `--- path`, the old text, `+++ path`
+  and the new text. A block with no old text has only `+++ path` and
+  the new text. The fence is one backtick longer than the longest run
+  of backticks in the block, and at least three, so the text cannot
+  close it. The text itself is not changed. A sentence holds only fixed
+  words, the names of the rules in code spans, a system error code and,
+  with several paths, a path in a code span.
 - It is sent after the detail update and before the request, through the
   same place in the sink, so agent text that arrives meanwhile follows the
   request.
@@ -964,6 +994,9 @@ Anything but an explicit allow denies, and the session stays usable:
 There is no timeout and no retry. The IDE's error text is never logged.
 A tool call reported after its turn ended is logged at info level with `answeredBy: failure`.
 
+When governance throws, the ask has the cause `evaluation_error`, so its block holds "Governance
+could not evaluate this action." as well as the `note`.
+
 After a cancel, failures are part of the cancel:
 
 | Situation                               | Result                  | Logged                                   |
@@ -984,9 +1017,12 @@ entry: `sessionId`, `callId`, `action`, `answeredBy` (`user`, `failure`
 or `cancel`), and `reason` when there is one. It shares `sessionId` and
 `callId` with the engine's `governance_decision` entry for the same
 report. A report decided by a rule writes only the decision entry. The
-title, the diff, the chat line, the lookup and the read write no entry:
-the title, the command, the paths, the diff and the text of a file reach
-the client only, beyond what governance logged before.
+title, the sentences, the diff, the chat line, the lookup and the read
+write no entry: the title, the sentences, the names of the rules, the
+command, the paths, the diff and the text of a file reach the client
+only, beyond what governance logged before. The decision entry holds the
+codes of the causes in its `reason` (see `governance-engine.md`), never
+the sentences.
 
 ## Error model
 

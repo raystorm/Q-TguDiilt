@@ -290,12 +290,14 @@ approving in this order:
 
 1. The **specifics** of the action (the command, file paths and any tool
    parameters) go on the call's card, together with a title the service
-   makes. For a file edit with a change to show, the diff goes there too.
+   makes. The first text on the card says why the call asks. For a file
+   edit with a change to show, the diff follows it.
 2. One line in the chat: `Approval needed: ` and the same title, in code
-   formatting. For a file edit with a change to show, the change follows
-   in the same message.
+   formatting. The sentences that say why the call asks follow the title.
+   For a file edit with a change to show, the change follows them in the
+   same message.
 3. The approval request, which names the call with the same title, kind
-   and paths, and carries the same diff.
+   and paths, and carries the same reason and the same diff.
 
 Text the agent writes meanwhile follows the request.
 
@@ -323,14 +325,65 @@ the agent's own title, so nothing the agent writes can pose as the action:
   description. The title then ends in `(no details given)` or
   `(no description given)`.
 
+**Why it asks.** Every approval request says why the call asks, in one or more fixed sentences,
+so you can tell a rule you wrote from the default, and from something governance could not
+check. The service writes the sentences, never the agent, so nothing the agent writes can pose as
+the reason. A call that asks for several reasons has a sentence for each, and a reason is named
+once however often it occurs. There are ten sentences, one for each reason:
+
+- ``A governance rule asks for this: `<rule>`.`` A rule in the governance config says ask. Each
+  rule that asks for the call is named, in code formatting, by its pattern. A rule with no
+  pattern is named `#<position> kind=… path=… files=…`, with the position counted from 1.
+- `No governance rule covers this, and the default is to ask.` No rule matched, and the
+  config's `default` is `ask`.
+- ``The command reads or writes a file (`>`, `>>`, `<`); the target is not checked.`` The
+  command has a redirect. It is named whenever governance finds a redirect in a command that
+  asks, also when a rule or the default asks as well.
+- ``The command has `$(` or a backtick, which governance cannot check.`` Command substitution.
+- ``The command has `#`, a tab or a line break, which governance cannot check.`` Any white space
+  other than a plain space counts too.
+- `The command's quotes do not close.`
+- ``The command uses a `$` variable outside single quotes.``
+- `Governance could not split the command.` The command cannot be taken apart, for example it
+  ends in `&&`, or has an operator with no command next to it.
+- ``The path holds `..`, so governance cannot tell where it points.`` A rule or the default
+  would approve a path with a `..` segment, and the call asks instead.
+- `Governance could not evaluate this action.` Governance failed while it checked the call. The
+  call asks, as every failure does.
+
+Only what makes the call ask is named. A rule or a default that approves a part of a command is
+not.
+
+The sentences show in three places: in the chat line, after the title and before the diff; as
+the first text on the call's card; and as the first text of the approval request. Every kind of
+call has them, including an edit with no diff to show.
+
+- Each sentence is on its own line.
+- When five or more rules ask, the sentences are a bulleted list, and the rule names are
+  bullets under the rule sentence.
+- The sentence that says why a diff is not shown (described below) comes first, and the sentence
+  that says a line break was assumed comes last. The reasons come between them, in this order:
+  the checks a command failed (substitution, special character, quotes, variable, could not
+  split), then the rules, the default and the path with `..`, as the call has them, then the
+  redirect.
+- A command that fails several checks names every one of them, not only the first.
+
+For example, `echo $X > out` asks for two reasons. The chat line shows its title and then:
+
+```text
+The command uses a `$` variable outside single quotes.
+The command reads or writes a file (`>`, `>>`, `<`); the target is not checked.
+```
+
 **The diff.** For a file edit, the service shows the change, so you can decide with the change in
 front of you:
 
-- In the chat: below the `Approval needed:` line, each file's path in code formatting, then its
-  change in a code block: `--- path`, the old text, `+++ path` and the new text. A new file has
-  only `+++ path` and the new text. Nothing the agent sends is cut: a long change shows whole.
-- On the card and in the request: the same change as a diff, with the agent's own title first,
-  labelled `Agent's description:`. IntelliJ can draw it as a diff button.
+- In the chat: below the sentences that say why the call asks, each file's path in code
+  formatting, then its change in a code block: `--- path`, the old text, `+++ path` and the new
+  text. A new file has only `+++ path` and the new text. Nothing the agent sends is cut: a long
+  change shows whole.
+- On the card and in the request: the same change as a diff, after the reason and the agent's
+  own title, labelled `Agent's description:`. IntelliJ can draw it as a diff button.
 - With Kiro, a replace shows the part that is replaced and a create shows the new content. An
   overwrite shows the file as it is now against the new content. An append shows the end of the
   file (its last 5 lines, or all of it when it is shorter) with the new text after it.
@@ -348,8 +401,9 @@ front of you:
   text that is not valid UTF-8 counts as binary, and so does a file in another encoding, such as
   CP1252 or UTF-16. The new text the agent sends has no limit.
 - When the current text cannot be shown, the service sends no diff (so IntelliJ shows no diff
-  button) and the chat line says why in one sentence after the title. The ask still works: you
-  can allow or reject it. The service never shows such a file as a new file. The sentences are:
+  button) and one sentence says why. It is the first of the sentences that say why the call asks,
+  in the chat line and on the card. The ask still works: you can allow or reject it. The service
+  never shows such a file as a new file. The sentences are:
   - `Current content not shown: the file is binary.`
   - `Current content not shown: the file is larger than 256 KiB.`
   - `Current content not shown: the end of the file is larger than 256 KiB.` This is an append
@@ -363,9 +417,9 @@ front of you:
   When the ask names more than one file, each sentence names its file, as in ``Current content
   not shown for `src/a.ts`: the file is binary.``
 - When a driver gives no line break for an append, the diff is shown with the new text on a new
-  line and no empty line before it, and one more sentence says so: `Line break assumed: the new
-  text is shown on a new line, with no empty line before it. The agent may join it differently.`
-  Kiro always gives its line break.
+  line and no empty line before it, and one more sentence says so, after the reasons: `Line break
+  assumed: the new text is shown on a new line, with no empty line before it. The agent may join
+  it differently.` Kiro always gives its line break.
 
 The chat line is service text. A line break in a command shows as `\n`,
 and a backtick in a command cannot end the code formatting early, so a
@@ -379,15 +433,18 @@ edit with a change to show it holds the diff too. IntelliJ draws the
 dialog at the call's card, above the line, so read the line below the
 dialog before you answer. For a shell command IntelliJ shows its own
 terminal box with the full command, and the line below it repeats the
-command. The dialog shows no reason. For an edit with no diff to show (a
+command. The dialog shows no reason, so read the sentences in the line
+below it, or at the top of the card. For an edit with no diff to show (a
 tool that gives none, or a file whose current text cannot be shown) it
 shows no diff.
 
-**The log.** The line, the title, the command, the paths, the diff and the
-text of any file the service read reach the chat only. No log entry holds
-them beyond what governance logged before, which is a command cut short. A
-search of `acp.log` for `Approval needed` can still match a command that
-contained those words.
+**The log.** The line, the title, the sentences, the names of the rules,
+the command, the paths, the diff and the text of any file the service read
+reach the chat only. No log entry holds them beyond what governance logged
+before, which is a command cut short. The log holds the codes of the
+reasons, and no sentence (see "Logging" in the
+[governance guide](acp-governance.md)). A search of `acp.log` for
+`Approval needed` can still match a command that contained those words.
 
 **What this does not prove.** The request shows what you are approving. It
 does not prove that only approved calls run: when a call runs with no

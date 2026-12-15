@@ -413,8 +413,10 @@ describe('diff blocks: governance sees what it saw before', () => {
 
    it('[H] dropping the blank block changes no decision: the default asks as before', async () => {
       const report = await editReport(undefined, { ...LOCATED, content: [BLANK] });
-      expect(evaluateToolCall(ASK_BY_DEFAULT, report))
-         .toStrictEqual({ action: 'ask', details: { paths: ['/r/a.ts'], rawInput: RAW_INPUT } });
+      expect(evaluateToolCall(ASK_BY_DEFAULT, report)).toStrictEqual({
+         action: 'ask', causes: [{ code: 'default' }],
+         details: { paths: ['/r/a.ts'], rawInput: RAW_INPUT },
+      });
    });
 
    it(

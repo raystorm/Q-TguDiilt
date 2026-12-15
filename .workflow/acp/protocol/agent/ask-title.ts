@@ -180,15 +180,17 @@ function diffParagraphs(block: DiffBlock): string {
 
 /**
  * The chat line before an approval request: the title in a markdown code span, as a paragraph of
- * its own, then each note (a sentence the service wrote, such as why no diff is shown) as a
- * paragraph of its own, then each diff block to be sent. The title and the paths may hold what an
- * agent wrote, so none can start a second line (each line break is shown as the two characters
- * `\n`) and no backtick closes a span or a fence early. A note holds only fixed words, an error
- * code that passed the code rule, and a path in a code span.
+ * its own, then the group of sentences that say why the call asks (one block: a paragraph of
+ * lines, or a bulleted list), then each diff block to be sent. The title and the paths may hold
+ * what an agent wrote, so none can start a second line (each line break is shown as the two
+ * characters `\n`) and no backtick closes a span or a fence early. The group holds only fixed
+ * words, the labels of the rules that asked, an error code that passed the code rule, and a path,
+ * each in a code span.
  */
-export function approvalLine(title: string, blocks: DiffBlock[] = [], notes: string[] = []) {
+export function approvalLine(title: string, group?: string, blocks: DiffBlock[] = []) {
    return textUpdate(
-      paragraph(`Approval needed: ${codeSpan(title)}`) + notes.map(paragraph).join('')
+      paragraph(`Approval needed: ${codeSpan(title)}`)
+      + (undefined === group ? '' : paragraph(group))
       + blocks.map(diffParagraphs).join(''),
    );
 }

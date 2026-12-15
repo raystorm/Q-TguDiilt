@@ -6,8 +6,9 @@
  * base is the agent's last title until the call is asked; from then on it is the title the ask
  * showed, and the agent's titles no longer reach the card. A card shows only what identifies the
  * call (kind, title, status, paths, the command), never a diff, other raw input or content; the
- * one exception is the detail an ask sends, which carries the specifics and, when the ask has a
- * diff to send, the content. The outcome update carries no content.
+ * one exception is the detail an ask sends, which carries the specifics and its content: the
+ * sentences that say why it asks, and the diff when it has one to send. The outcome update
+ * carries no content.
  */
 import type { ToolCallContent } from '@agentclientprotocol/sdk';
 import type { ToolCallKind, ToolCallReport, TurnUpdate } from '../drivers/governed-driver.js';

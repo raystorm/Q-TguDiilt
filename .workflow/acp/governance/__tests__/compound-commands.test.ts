@@ -252,7 +252,7 @@ describe('compound commands — unquoted globs', () => {
       ['ls *.ts -la',          ['ls *.ts -la']],
    ])('a glob does not block approval or segmentation in the approved command %j', (command, segments) => {
       expect(evaluateCommand(CONFIG, command).action).toBe('approve');
-      expect(splitCommandSegments(command)?.segments).toEqual(segments);
+      expect(splitCommandSegments(command)).toMatchObject({ segments });
    });
 
    it.each(['*.sh', 'ls > *.log'])('%j is ask', command => {

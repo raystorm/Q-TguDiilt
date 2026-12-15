@@ -4,10 +4,11 @@ import type { DiffBlock, ToolCallReport } from '../../drivers/governed-driver.js
 import type { Lstat } from '../agent/ask-title.js';
 import type { ReadFile } from '../agent/read-file.js';
 import {
-   SENTENCES, allow, appendOf, approvalLinesIn, askedAbout, begin, cardIds, createCx,
-   createDriverSpy, createScriptedDriver, deferred, detailsOf, diffsOf, editWith, eventsOf, flush,
-   isApprovalLine, isAskDetail, kiroEdit, lastTitled, linePieces, lstatOf, overwriteOf, readHeld,
-   readOf, reject, requestsOf, runTurn, type Piece,
+   REASONS as CAUSES, SENTENCES, allow, appendOf, approvalLinesIn, askedAbout, begin, cardIds,
+   createCx, createDriverSpy, createScriptedDriver, deferred, detailsOf, diffsOf, editWith,
+   eventsOf, flush, groupOf, isApprovalLine, isAskDetail, kiroEdit, lastTitled, linePieces,
+   linesOf, lstatOf, overwriteOf, readHeld, readOf, reasonBlock, reject, requestsOf, runTurn,
+   wholeLine, type Piece,
 } from './agent.helpers.js';
 
 const PATH   = '/repo/a.ts';
@@ -17,13 +18,15 @@ const CANARY = 'CANARY-ERROR-TEXT-8d9e';
 /** The title paragraph of the chat line. */
 const titleOf = (title: string): Piece =>
    ({ kind: 'paragraph', text: `Approval needed: \`${title}\`` });
-const said    = (text: string): Piece => ({ kind: 'paragraph', text });
+
+/** The group of an ask that no rule covers, with `sentence` before the cause. */
+const grouped = (sentence: string) => linesOf(sentence, CAUSES.default);
 
 /** A failure of the file system or the reader whose message is a canary; its code is `code`. */
 const failing = (code?: unknown) =>
    Object.assign(new Error(CANARY), undefined === code ? {} : { code });
 
-const FIVE_FIELDS = ['kind', 'locations', 'rawInput', 'title', 'toolCallId'];
+const SIX_FIELDS = ['content', 'kind', 'locations', 'rawInput', 'title', 'toolCallId'];
 
 /** Every reason an old text cannot be shown, with what the ask says for it. */
 interface Reason {
@@ -62,9 +65,12 @@ describe('when the old text cannot be shown', () => {
                lstat: reason.lstat, read: reason.read, cx: createCx({ permission }),
             });
             expect(request.title).toBe(reason.title);
-            for (const sent of [request, detail]) { expect(sent).not.toHaveProperty('content'); }
-            expect(Object.keys(request).sort()).toEqual(FIVE_FIELDS);
-            expect(linePieces(cx)).toStrictEqual([titleOf(reason.title), said(reason.sentence)]);
+            for (const sent of [request, detail]) {
+               expect(sent.content).toStrictEqual([reasonBlock(grouped(reason.sentence))]);
+            }
+            expect(Object.keys(request).sort()).toEqual(SIX_FIELDS);
+            expect(linePieces(cx)).toStrictEqual([titleOf(reason.title)]);
+            expect(groupOf(cx)).toBe(grouped(reason.sentence));
             expect(requestsOf(cx)).toHaveLength(1);
             expect(lastTitled(cx, cardIds(cx)[0]).title).toBe(`${reason.title} - ${label}`);
          }
@@ -89,7 +95,7 @@ describe('when the old text cannot be shown', () => {
                rawInput: { text: 'CANARY-RAW' },
             };
             const { cx } = await askedAbout(hostile, { lstat: reason.lstat, read: reason.read });
-            expect(linePieces(cx)[1]).toStrictEqual(said(reason.sentence));
+            expect(groupOf(cx)).toBe(grouped(reason.sentence));
             sentences.push(reason.sentence);
          }
          for (const sentence of sentences) { expect(sentence).not.toContain('CANARY'); }
@@ -104,7 +110,7 @@ describe('when the old text cannot be shown', () => {
          lstat: lstatOf({ [path]: 'found' }).lstat,
          read:  readOf({ [path]: Buffer.from('CANARY-TEXT\0') }).read,
       });
-      expect(linePieces(cx)[1]).toStrictEqual(said(SENTENCES.binary()));
+      expect(groupOf(cx)).toBe(grouped(SENTENCES.binary()));
    });
 });
 
@@ -125,10 +131,9 @@ describe('the code of a failure', () => {
       const { request, cx, logger } = await askedAbout(
          overwriteOf(), { lstat: found, read },
       );
-      expect(request).not.toHaveProperty('content');
-      expect(linePieces(cx)).toStrictEqual([
-         titleOf('Overwrite /repo/a.ts'), said(SENTENCES.unread(shown)),
-      ]);
+      expect(request.content).toStrictEqual([reasonBlock(grouped(SENTENCES.unread(shown)))]);
+      expect(linePieces(cx)).toStrictEqual([titleOf('Overwrite /repo/a.ts')]);
+      expect(groupOf(cx)).toBe(grouped(SENTENCES.unread(shown)));
       expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(CANARY);
    });
 
@@ -154,11 +159,12 @@ describe('the code of a failure', () => {
          );
          expect(files.asked).toEqual([]);
          expect(request.title).toBe('Edit or create /repo/a.ts');
-         for (const sent of [request, detail]) { expect(sent).not.toHaveProperty('content'); }
-         expect(Object.keys(request).sort()).toEqual(FIVE_FIELDS);
-         expect(linePieces(cx)).toStrictEqual([
-            titleOf('Edit or create /repo/a.ts'), said(SENTENCES.unread(code)),
-         ]);
+         for (const sent of [request, detail]) {
+            expect(sent.content).toStrictEqual([reasonBlock(grouped(SENTENCES.unread(code)))]);
+         }
+         expect(Object.keys(request).sort()).toEqual(SIX_FIELDS);
+         expect(linePieces(cx)).toStrictEqual([titleOf('Edit or create /repo/a.ts')]);
+         expect(groupOf(cx)).toBe(grouped(SENTENCES.unread(code)));
          expect(requestsOf(cx)).toHaveLength(1);
          expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(CANARY);
       },
@@ -171,8 +177,9 @@ describe('the code of a failure', () => {
          const kiro = await kiroEdit(
             { path: PATH, oldText: null, newText: 'new' }, lstat, { read: readOf().read },
          );
-         expect(kiro.request).not.toHaveProperty('content');
-         expect(linePieces(kiro.cx)[1]).toStrictEqual(said(SENTENCES.unread('EACCES')));
+         expect(kiro.request.content)
+            .toStrictEqual([reasonBlock(grouped(SENTENCES.unread('EACCES')))]);
+         expect(groupOf(kiro.cx)).toBe(grouped(SENTENCES.unread('EACCES')));
 
          const replace = await askedAbout(
             editWith([{ path: PATH, oldText: 'one', newText: 'two' }], { paths: [PATH] }),
@@ -198,10 +205,10 @@ describe('a read that fails any way', () => {
       '[H] a reader that %s is "could not be read", and the ask is made',
       async (_name, read) => {
          const { request, cx, logger } = await askedAbout(overwriteOf(), { lstat: found, read });
-         expect(request).not.toHaveProperty('content');
+         expect(request.content).toHaveLength(1);
          expect(requestsOf(cx)).toHaveLength(1);
-         const [, sentence] = linePieces(cx);
-         expect(sentence).toMatchObject({ kind: 'paragraph' });
+         // The sentence names the code when the failure has one: only its fixed start is read here.
+         expect(groupOf(cx)).toContain(SENTENCES.unread().slice(0, -1));
          expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(CANARY);
       },
    );
@@ -221,25 +228,31 @@ describe('several blocks, some not shown', () => {
       const { request, cx } = await askedAbout(
          report, { lstat: allFound(A, B, C, D), read: files().read },
       );
+      const group = linesOf(
+         SENTENCES.binary(B), SENTENCES.large(C), SENTENCES.binary(D), CAUSES.default,
+      );
       expect(request.content).toStrictEqual([
+         reasonBlock(group),
          { type: 'content', content: { type: 'text', text: 'Agent\'s description: Edit a.ts' } },
          { type: 'diff', path: A, oldText: 'a1', newText: `${A}-new` },
       ]);
+      expect(groupOf(cx)).toBe(group);
       expect(linePieces(cx)).toStrictEqual([
          titleOf(`Overwrite 4 paths: ${A}; ${B}; ${C}; ${D}`),
-         said(SENTENCES.binary(B)), said(SENTENCES.large(C)), said(SENTENCES.binary(D)),
          { kind: 'paragraph', text: `\`${A}\`` },
          { kind: 'fence', length: 3, body: `--- ${A}\na1\n+++ ${A}\n${A}-new` },
       ]);
    });
 
-   it('[H] a block shown with an assumed join takes its place among the sentences', async () => {
+   it('[H] the sentences of an assumed join come after the cause, in block order', async () => {
       const report = editWith([A, B, C].map(none), { paths: [A, B, C], write: 'append' });
       const read   = readOf({ [A]: 'a\n', [B]: Buffer.from('b\0'), [C]: 'c\n' }).read;
       const { cx } = await askedAbout(report, { lstat: allFound(A, B, C), read });
+      expect(groupOf(cx)).toBe(linesOf(
+         SENTENCES.binary(B), CAUSES.default, SENTENCES.joined(A), SENTENCES.joined(C),
+      ));
       expect(linePieces(cx)).toStrictEqual([
          titleOf(`Append 3 paths: ${A}; ${B}; ${C}`),
-         said(SENTENCES.joined(A)), said(SENTENCES.binary(B)), said(SENTENCES.joined(C)),
          { kind: 'paragraph', text: `\`${A}\`` },
          { kind: 'fence', length: 3, body: `--- ${A}\na\n\n+++ ${A}\na\n${A}-new` },
          { kind: 'paragraph', text: `\`${C}\`` },
@@ -257,10 +270,9 @@ describe('several blocks, some not shown', () => {
       const { cx } = await askedAbout(
          report, { lstat: allFound(A, path), read: readOf({ [path]: Buffer.from('x\0') }).read },
       );
-      const pieces = linePieces(cx);
-      expect(pieces).toHaveLength(2);
-      expect(pieces[1])
-         .toStrictEqual(said(`Current content not shown for ${span}: the file is binary.`));
+      expect(linePieces(cx)).toHaveLength(1);
+      expect(groupOf(cx))
+         .toBe(grouped(`Current content not shown for ${span}: the file is binary.`));
    });
 });
 
@@ -276,9 +288,8 @@ describe('the line around a sentence', () => {
             governance: failingGovernance,
          });
          expect(request.rawInput.note).toBe('governance could not evaluate this action');
-         expect(linePieces(cx)).toStrictEqual([
-            titleOf('Overwrite /repo/a.ts'), said(SENTENCES.binary()),
-         ]);
+         expect(linePieces(cx)).toStrictEqual([titleOf('Overwrite /repo/a.ts')]);
+         expect(groupOf(cx)).toBe(linesOf(SENTENCES.binary(), CAUSES.evaluation_error));
       },
    );
 
@@ -289,7 +300,7 @@ describe('the line around a sentence', () => {
          lstat: lstatOf({ [path]: 'found' }).lstat,
          read:  readOf({ [path]: Buffer.from('a\0') }).read,
       });
-      const outside = linePieces(cx)
+      const outside = wholeLine(cx)
          .flatMap(piece => 'paragraph' === piece.kind ? [piece.text] : []);
       expect(outside.filter(text => text.startsWith('Approval needed'))).toHaveLength(1);
    });

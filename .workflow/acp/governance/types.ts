@@ -36,6 +36,21 @@ export interface GovernanceConfig {
 }
 
 /**
+ * Why a call asks. Each code is one cause: `rule` (a rule says ask), `default` (no rule
+ * covers it and the default is ask), `redirect`, `command_substitution`, `special_character`,
+ * `unbalanced_quotes`, `variable_expansion`, `unparseable` (the engine could not split the
+ * command), `parent_segment` (a path holds `..`) and `evaluation_error` (governance failed;
+ * set by the service, never by the engine).
+ */
+export type ReasonCode =
+   | 'rule' | 'default' | 'redirect' | 'command_substitution' | 'special_character'
+   | 'unbalanced_quotes' | 'variable_expansion' | 'unparseable' | 'parent_segment'
+   | 'evaluation_error';
+
+/** One cause of an ask. A `rule` cause names the label of every rule that asked, each once. */
+export type Cause = { code: 'rule'; labels: string[] } | { code: Exclude<ReasonCode, 'rule'> };
+
+/**
  * The outcome of evaluating a command against the governance config.
  * `matchedRule` is the pattern that matched, or omitted when the
  * configured `default` action applied. `details` is populated for `ask`
@@ -45,9 +60,11 @@ export interface Decision {
    action:      GovernanceAction;
    matchedRule?: string;
    details?:    AskDetails;
+   /** Why an `ask` asks: one or more causes, each code once. Set only when the action is `ask`. */
+   causes?:     Cause[];
    /**
-    * Why the result was forced: `missing_command`, `missing_paths`, `missing_details` (a `fetch`,
-    * `other`, `think`, `read` or `search` call that would be asked but has no title) or `parent_segment`.
+    * Why the result was forced: `missing_command`, `missing_paths` or `missing_details` (a `fetch`,
+    * `other`, `think`, `read` or `search` call that would be asked but has no title).
     */
    reason?:     string;
 }

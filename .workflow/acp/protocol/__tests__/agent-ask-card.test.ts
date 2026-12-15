@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { call, gate } from '../../drivers/__tests__/fake-governed-driver.js';
 import {
    allow, approvalText, begin, cardIds, createCx, createOpenAsksDriver, deferred, denials,
-   detailsOf, editReport, eventsOf, namedTrace, playScript, reject, requestsOf, traceOf, updatesOf,
+   detailsOf, editReport, eventsOf, namedTrace, playScript, reasonBlock, reject, requestsOf,
+   traceOf, updatesOf,
 } from './agent.helpers.js';
 
 const LINE = `text:${approvalText('Create /repo/a.ts')}`;
@@ -25,6 +26,7 @@ describe('the ask on its card', () => {
       expect(requestsOf(cx)[0].params.toolCall).toEqual({
          toolCallId: id, kind: 'edit', title: 'Create /repo/a.ts',
          locations: [{ path: '/repo/a.ts' }], rawInput: detail.rawInput,
+         content: [reasonBlock()],
       });
    });
 

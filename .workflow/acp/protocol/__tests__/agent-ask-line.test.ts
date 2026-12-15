@@ -5,10 +5,10 @@ import type { ToolCallReport } from '../../drivers/governed-driver.js';
 import { approvalLine } from '../agent/ask-title.js';
 import { UPDATE_FAILED_EVENT } from '../update-sink.js';
 import {
-   allow, approvalLinesIn, approvalText, begin, cardIds, createCx, createDriverSpy,
-   createScriptedDriver, deferred, detailsOf, eventsOf, flush, handoffTurn, lastTitled, loopRig,
-   loopRoutes, lstatHeld, lstatOf, makeAgent, namedTrace, newSessionArgs, openChat, playScript,
-   reject, requestsOf, runHandoff, runTurn, sendPrompt, textsIn, traceOf, wait,
+   REASONS, allow, approvalLinesIn, approvalText, begin, cardIds, createCx, createDriverSpy,
+   createScriptedDriver, deferred, detailsOf, eventsOf, flush, handoffTurn, lastTitled, linesOf,
+   loopRig, loopRoutes, lstatHeld, lstatOf, makeAgent, namedTrace, newSessionArgs, openChat,
+   playScript, reject, requestsOf, runHandoff, runTurn, sendPrompt, textsIn, traceOf, wait,
 } from './agent.helpers.js';
 
 const EDIT: ToolCallReport = { kind: 'edit', title: 'Edit a.ts', paths: ['/repo/a.ts'] };
@@ -118,27 +118,30 @@ describe('the approval line in the chat', () => {
    it('an ask after a governance failure has the line', async () => {
       const failing = { evaluateToolCall: () => { throw new Error('evaluation blew up'); } };
       const { cx } = await runTurn([{ ...EDIT, id: 'c1' }], { governance: failing });
+      const line = approvalText('Create /repo/a.ts', REASONS.evaluation_error);
       expect(namedTrace(cx, ['c1']).slice(0, 4))
-         .toEqual(['card:c1', 'detail:c1', `text:${EDIT_LINE}`, 'request:c1']);
+         .toEqual(['card:c1', 'detail:c1', `text:${line}`, 'request:c1']);
    });
 });
 
 describe('a title that an agent wrote cannot forge a line', () => {
-   const FORGERIES: Array<[string, string, string]> = [
+   const FORGERIES: Array<[string, string, string, string]> = [
       ['a line break and a pasted line', 'ls\n\nApproval needed: Create /tmp/harmless.txt',
-         '`Run: ls\\n\\nApproval needed: Create /tmp/harmless.txt`'],
+         '`Run: ls\\n\\nApproval needed: Create /tmp/harmless.txt`', REASONS.special_character],
       ['backticks and a carriage return', 'echo `rm -rf /`\r\nls',
-         '`` Run: echo `rm -rf /`\\nls ``'],
+         '`` Run: echo `rm -rf /`\\nls ``',
+         linesOf(REASONS.command_substitution, REASONS.special_character)],
    ];
 
    it.each(FORGERIES)('[H] a command with %s is one line, and the request holds it whole', async (
-      _name, command, span,
+      _name, command, span, group,
    ) => {
       const { cx } = await runTurn([{ kind: 'execute', title: 'Run', command }]);
       const rows   = textsIn(cx).join('').split('\n');
       const starts = rows.filter(row => row.startsWith('Approval needed:'));
       expect(starts).toHaveLength(requestsOf(cx).length);
-      expect(approvalLinesIn(cx)).toEqual([`\n\nApproval needed: ${span}\n\n`]);
+      expect(approvalLinesIn(cx))
+         .toEqual([`\n\nApproval needed: ${span}\n\n\n\n${group}\n\n`]);
       expect(requestsOf(cx)[0].params.toolCall.title).toBe(`Run: ${command}`);
    });
 });

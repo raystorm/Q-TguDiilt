@@ -23,6 +23,7 @@ import { findShadowedRules, ruleKinds } from './shadow.js';
 import { Logger } from '../shared/logger.js';
 import { AskDetails } from '../shared/types.js';
 import { Decision, GovernanceAction, GovernanceConfig, GovernanceRule, PATH_KINDS, RESTRICTIVENESS } from './types.js';
+import type { Cause, ReasonCode } from './types.js';
 import type { ToolCallKind, ToolCallReport } from '../drivers/governed-driver.js';
 import {
    GovernanceConfigMissingError,
@@ -86,11 +87,21 @@ export interface SplitResult {
 }
 
 /**
+ * Result of splitting a command that cannot be safely segmented. `causes` holds the code of each
+ * failing check, in the order the checks run, then `unparseable` when the parse failed. When the
+ * parse worked and a check failed, `redirect` comes last if the parse found one. A failure never
+ * has segments, so a command with a failed check is never approved by a rule or by the default.
+ */
+export interface SplitFailure {
+   causes: Array<Exclude<ReasonCode, 'rule'>>;
+}
+
+/**
  * Splits `command` into independently-evaluable segments at shell
  * composition operators (`&&`, `||`, `;`, `|`, `&`) and redirection
  * operators (`>`, `>>`, `<`, etc. — the redirect target is dropped, not
  * evaluated as a command). Quoted operator characters are not treated as
- * operators (delegated to `shell-quote`). Returns `null` when the command
+ * operators (delegated to `shell-quote`). Returns a `SplitFailure` when the command
  * cannot be safely segmented: command substitution (`$(...)`, backticks),
  * newline/carriage-return/tab/comment characters, unbalanced quotes, or
  * a variable expansion outside single quotes (`shell-quote` replaces it with nothing, so the
@@ -98,15 +109,28 @@ export interface SplitResult {
  * an incomplete trailing `&&`, `||`, `|`
  * or `|&` (shells reject all of these), or any `shell-quote` parse failure.
  * A trailing `;` or `&`, and operators after a closing `)`, are valid.
- * Callers must treat `null` as fail-closed
+ * Every failing check is named, and the parse runs also after a failed check, so that the
+ * failure can name a redirect the user would otherwise not be told about.
+ * Callers must treat a failure as fail-closed
  * (`ask`), never fall back to whole-string matching.
  */
-export function splitCommandSegments(command: string): SplitResult | null {
-   if (COMMAND_SUBSTITUTION_RE.test(command)) { return null; }
-   if (UNPARSEABLE_CHARS_RE.test(command)) { return null; }
-   if (!hasBalancedQuotes(command)) { return null; }
-   if (hasVariableExpansion(command)) { return null; }
+export function splitCommandSegments(command: string): SplitResult | SplitFailure {
+   const causes: SplitFailure['causes'] = [];
+   if (COMMAND_SUBSTITUTION_RE.test(command)) { causes.push('command_substitution'); }
+   if (UNPARSEABLE_CHARS_RE.test(command))    { causes.push('special_character'); }
+   if (!hasBalancedQuotes(command))           { causes.push('unbalanced_quotes'); }
+   if (hasVariableExpansion(command))         { causes.push('variable_expansion'); }
 
+   const parsed = parseSegments(command);
+   if (0 === causes.length && null !== parsed) { return parsed; }
+
+   if (null === parsed)         { causes.push('unparseable'); }
+   else if (parsed.hadRedirect) { causes.push('redirect'); }
+   return { causes };
+}
+
+/** The segments of `command`, or `null` when `shell-quote` fails or the operators do not fit. */
+function parseSegments(command: string): SplitResult | null {
    let entries: unknown[];
    try { entries = parseShell(command) as unknown[]; }
    catch { return null; }
@@ -346,7 +370,10 @@ export function loadGovernanceConfig(filePath: string): GovernanceConfig {
  * failure — fails closed to `ask` for the whole command; it is never
  * auto-approved or auto-denied. `ask` decisions (from a matched rule, the
  * config's `default`, or an unparseable/most-restrictive fallback) are
- * enriched with `AskDetails` carrying the full original command string.
+ * enriched with `AskDetails` carrying the full original command string,
+ * and with `causes` naming why they ask. A cause is named once, however
+ * often it occurs: the failing checks first, then each segment that asks
+ * (`rule` with every label, or `default`) by first appearance, then `redirect`.
  */
 export function evaluateCommand(
    config: GovernanceConfig,
@@ -354,8 +381,13 @@ export function evaluateCommand(
    extraDetails?: Omit<AskDetails, 'command'>,
 ): Decision {
    const split = splitCommandSegments(command);
-   if (null === split || 0 === split.segments.length) {
-      return buildDecision('ask', command, undefined, extraDetails);
+   if ('causes' in split) {
+      const causes = split.causes.map(code => ({ code }));
+      return buildDecision('ask', command, undefined, extraDetails, causes);
+   }
+   if (0 === split.segments.length) {
+      const code = split.hadRedirect ? 'redirect' : 'unparseable';
+      return buildDecision('ask', command, undefined, extraDetails, [{ code }]);
    }
    const { segments, hadRedirect } = split;
 
@@ -369,7 +401,9 @@ export function evaluateCommand(
    // not let the remaining segments' decision silently approve.
    const action      = hadRedirect && RESTRICTIVENESS[segmentBest] < RESTRICTIVENESS.ask ? 'ask' : segmentBest;
    const matchedRule = 1 === decisions.length && !hadRedirect ? decisions[0].matchedRule : undefined;
-   return buildDecision(action, command, matchedRule, extraDetails);
+   const causes      = mergeCauses(decisions.flatMap(decision => decision.causes ?? []));
+   if (hadRedirect) { causes.push({ code: 'redirect' }); }
+   return buildDecision(action, command, matchedRule, extraDetails, causes);
 }
 
 /** Suffix that makes a rule pattern also match the bare command with no
@@ -398,22 +432,47 @@ function evaluateSegment(
 ): Decision {
    for (const [index, rule] of config.rules.entries()) {
       if (appliesToCommand(rule, segment)) {
-         return buildDecision(rule.action, segment, ruleLabel(rule, index), extraDetails);
+         const label: string = ruleLabel(rule, index);
+         const cause: Cause  = { code: 'rule', labels: [label] };
+         return buildDecision(rule.action, segment, label, extraDetails, [cause]);
       }
    }
-   return buildDecision(config.default, segment, undefined, extraDetails);
+   return buildDecision(config.default, segment, undefined, extraDetails, [{ code: 'default' }]);
 }
 
+/** `causes` is kept only when the action is `ask`; the other actions never carry causes. */
 function buildDecision(
    action: GovernanceAction,
    command: string,
    matchedRule: string | undefined,
-   extraDetails?: Omit<AskDetails, 'command'>,
+   extraDetails: Omit<AskDetails, 'command'> | undefined,
+   causes: Cause[],
 ): Decision {
    const decision: Decision = { action };
    if (undefined !== matchedRule) { decision.matchedRule = matchedRule; }
-   if ('ask' === action) { decision.details = { ...extraDetails, command }; }
+   if ('ask' === action) {
+      decision.details = { ...extraDetails, command };
+      decision.causes  = causes;
+   }
    return decision;
+}
+
+/**
+ * Merges causes by code, each code once, at the place of its first appearance. A `rule` cause
+ * keeps every label once, in order of first appearance.
+ */
+function mergeCauses(causes: Cause[]): Cause[] {
+   const merged: Cause[] = [];
+   for (const cause of causes) {
+      const same = merged.find(entry => entry.code === cause.code);
+      if (undefined === same) {
+         merged.push('rule' === cause.code ? { code: 'rule', labels: [...cause.labels] } : cause);
+      }
+      else if ('rule' === same.code && 'rule' === cause.code) {
+         same.labels.push(...cause.labels.filter(label => !same.labels.includes(label)));
+      }
+   }
+   return merged;
 }
 
 /** Names a rule in logs: its pattern, or `#<position> kind=… path=… files=…`. */
@@ -472,6 +531,13 @@ function evaluateSubject(config: GovernanceConfig, kind: ToolCallKind, path: str
    return result;
 }
 
+/** Why a path asks: the `..` guard, the rule that asks, or else the default. */
+function causeOf(result: PathResult): Cause {
+   if (result.guarded)                   { return { code: 'parent_segment' }; }
+   if (undefined !== result.matchedRule) { return { code: 'rule', labels: [result.matchedRule] }; }
+   return { code: 'default' };
+}
+
 /** Non-blank paths of a report; blank entries are ignored. */
 function usablePaths(report: ToolCallReport): string[] {
    return (report.paths ?? []).filter(path => '' !== path.trim());
@@ -515,7 +581,9 @@ function hasDetails(report: ToolCallReport, paths: string[]): boolean {
  * `fetch`, `other`, `think`, `read` or `search` call that would be asked
  * about but has a blank title is denied, whatever else the report holds:
  * an ask nobody can judge is not an ask. A rule or the default that
- * approves or denies such a call still decides first.
+ * approves or denies such a call still decides first. An ask carries the
+ * `causes` of every path that asks (`rule`, `default` or `parent_segment`),
+ * each named once, in path order.
  */
 export function evaluateToolCall(config: GovernanceConfig, report: ToolCallReport): Decision {
    if ('execute' === report.kind) {
@@ -539,8 +607,9 @@ export function evaluateToolCall(config: GovernanceConfig, report: ToolCallRepor
 
    const decision: Decision = { action: worst.action };
    if (undefined !== worst.matchedRule) { decision.matchedRule = worst.matchedRule; }
-   if (worst.guarded)                   { decision.reason      = 'parent_segment'; }
    if ('ask' === worst.action) {
+      const asking = results.filter(result => 'ask' === result.action);
+      decision.causes  = mergeCauses(asking.map(causeOf));
       decision.details = { ...askDetails(report) };
       if (undefined !== report.command) { decision.details.command = report.command; }
    }
@@ -572,6 +641,9 @@ function toolCallLogFields(report: ToolCallReport, decision: Decision, context: 
    if (undefined !== decision.matchedRule) { fields.matchedRule = decision.matchedRule; }
    else if (!missingField)                 { fields.matchedRule = 'default'; }
    if (undefined !== decision.reason)      { fields.reason = decision.reason; }
+   else if (undefined !== decision.causes) {
+      fields.reason = decision.causes.map(cause => cause.code).join(', ');
+   }
    return fields;
 }
 

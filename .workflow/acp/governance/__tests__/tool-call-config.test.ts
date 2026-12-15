@@ -321,16 +321,20 @@ describe('engine log entries', () => {
       expect(decisions(logger)[0].data.action).toBe('ask');
    });
 
-   it('empty fields are omitted: command only for execute, paths only when present, reason only when forced', () => {
-      const { engine, logger } = engineFor([]);
+   it('empty fields are omitted: command only for execute, paths only when present, '
+      + 'reason only for an ask or a forced result', () => {
+      const { engine, logger } = engineFor([{ pattern: 'pwd', action: 'approve' }]);
       engine.evaluateToolCall(rep('execute', { command: 'ls' }), IDS);
       engine.evaluateToolCall(rep('fetch'), IDS);
-      const [exec, fetch] = decisions(logger).map(e => Object.keys(e.data));
+      engine.evaluateToolCall(rep('execute', { command: 'pwd' }), IDS);
+      const [exec, fetch, approved] = decisions(logger).map(e => Object.keys(e.data));
       expect(exec).toContain('command');
       expect(exec).not.toContain('paths');
       expect(fetch).not.toContain('command');
       expect(fetch).not.toContain('paths');
-      expect(exec).not.toContain('reason');
+      expect(exec).toContain('reason');
+      expect(decisions(logger)[0].data.reason).toBe('default');
+      expect(approved).not.toContain('reason');
    });
 
    it('execute commands keep the existing redaction', () => {

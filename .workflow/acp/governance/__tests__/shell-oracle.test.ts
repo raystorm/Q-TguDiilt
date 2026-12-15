@@ -61,7 +61,7 @@ describe.skipIf('win32' === process.platform || undefined === BASH)(
       /** What differs between what the shell did and the segments governance evaluated. */
       function problemsWith(line: string): string[] {
          const split = splitCommandSegments(line);
-         if (null === split) { return ['approved although the engine cannot split it']; }
+         if ('causes' in split) { return ['approved although the engine cannot split it']; }
          // An expanded empty variable leaves a trailing space in the segment that the shell never sees.
          const seen = split.segments
             .filter(segment => programs.has(segment.split(' ')[0]))

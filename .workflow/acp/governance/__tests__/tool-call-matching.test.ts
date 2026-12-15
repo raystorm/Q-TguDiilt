@@ -193,7 +193,8 @@ describe('the parent-segment guard', () => {
       const path = '/proj/src/../../etc/passwd';
       const d = decide([{ path: '/proj/src', action: 'approve' }], rep('edit', { paths: [path] }));
       expect(d.action).toBe('ask');
-      expect(d.reason).toBe('parent_segment');
+      expect(d.causes).toEqual([{ code: 'parent_segment' }]);
+      expect(d.reason).toBeUndefined();
       expect(d.details?.paths).toEqual([path]);
    });
 
@@ -230,7 +231,8 @@ describe('the parent-segment guard', () => {
    it('[H] holds under default approve', () => {
       const d = decide([], rep('edit', { paths: ['/x/../y'] }), 'approve');
       expect(d.action).toBe('ask');
-      expect(d.reason).toBe('parent_segment');
+      expect(d.causes).toEqual([{ code: 'parent_segment' }]);
+      expect(d.reason).toBeUndefined();
    });
 
    it('is for paths, not commands', () => {

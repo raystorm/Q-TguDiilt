@@ -10,9 +10,10 @@ import {
    EXCERPT_LINES, READ_CAP_BYTES, currentText, errorCode, readFileBytes, type ReadFile,
 } from '../agent/read-file.js';
 import {
-   SENTENCES, appendOf, approvalLinesIn, askedAbout, begin, createCx, createDriverSpy,
-   createScriptedDriver, detailsOf, diffsOf, editWith, flush, fsError, linePieces, lstatHeld,
-   lstatOf, overwriteOf, readHeld, readOf, reject, requestsOf, runTurn, textParam,
+   REASONS, SENTENCES, appendOf, approvalLinesIn, askedAbout, begin, createCx, createDriverSpy,
+   createScriptedDriver, detailsOf, diffsOf, editWith, flush, fsError, groupOf, linesOf,
+   lstatHeld, lstatOf, overwriteOf, readHeld, readOf, reasonBlock, reject, requestsOf, runTurn,
+   textParam,
 } from './agent.helpers.js';
 
 const AS_ROOT    = 0 === process.getuid?.();
@@ -439,7 +440,7 @@ describe('when the service reads', () => {
             { lstat: found(), read: files.read },
          );
          expect(files.asked).toEqual([]);
-         expect(request).not.toHaveProperty('content');
+         expect(request.content).toStrictEqual([reasonBlock()]);
       },
    );
 
@@ -501,8 +502,7 @@ describe('when the service reads', () => {
          expect(diffsOf(request.content ?? []).map(item => item.oldText)).toEqual(shown);
          if (0 === shown.length) {
             const code = (served as Error & { code: string }).code;
-            expect(linePieces(cx)[1])
-               .toStrictEqual({ kind: 'paragraph', text: SENTENCES.unread(code) });
+            expect(groupOf(cx)).toBe(linesOf(SENTENCES.unread(code), REASONS.default));
          }
       },
    );
@@ -659,11 +659,11 @@ describe('with real files and the default wiring', () => {
       async (_name, make, whole, end) => {
          const path = make();
          const over = await askedAbout(overwriteOf(path), real());
-         expect(over.request).not.toHaveProperty('content');
-         expect(linePieces(over.cx)[1]).toStrictEqual({ kind: 'paragraph', text: whole });
+         expect(over.request.content).toStrictEqual([reasonBlock(linesOf(whole, REASONS.default))]);
+         expect(groupOf(over.cx)).toBe(linesOf(whole, REASONS.default));
          const added = await askedAbout(appendOf(path), real());
-         expect(added.request).not.toHaveProperty('content');
-         expect(linePieces(added.cx)[1]).toStrictEqual({ kind: 'paragraph', text: end });
+         expect(added.request.content).toStrictEqual([reasonBlock(linesOf(end, REASONS.default))]);
+         expect(groupOf(added.cx)).toBe(linesOf(end, REASONS.default));
       },
    );
 
@@ -673,27 +673,27 @@ describe('with real files and the default wiring', () => {
          const report = (path: string) =>
             'an overwrite' === kind ? overwriteOf(path) : appendOf(path);
          const sentenceOf = async (path: string) =>
-            linePieces((await askedAbout(report(path), real())).cx)[1];
+            groupOf((await askedAbout(report(path), real())).cx);
 
          it('[H] a directory says EISDIR, and the ask is made', async () => {
             const path = join(dirOf(), 'folder');
             mkdirSync(path);
             expect(await sentenceOf(path))
-               .toStrictEqual({ kind: 'paragraph', text: SENTENCES.unread('EISDIR') });
+               .toBe(linesOf(SENTENCES.unread('EISDIR'), REASONS.default));
          });
 
          it('[H] a dangling symbolic link says ENOENT', async () => {
             const path = join(dirOf(), 'dangling');
             symlinkSync(join(dirOf(), 'nowhere'), path);
             expect(await sentenceOf(path))
-               .toStrictEqual({ kind: 'paragraph', text: SENTENCES.unread('ENOENT') });
+               .toBe(linesOf(SENTENCES.unread('ENOENT'), REASONS.default));
          });
 
          it.skipIf(AS_ROOT)('[H] a file with mode 000 says EACCES', async () => {
             const path = put('locked.txt', 'secret');
             chmodSync(path, 0);
             expect(await sentenceOf(path))
-               .toStrictEqual({ kind: 'paragraph', text: SENTENCES.unread('EACCES') });
+               .toBe(linesOf(SENTENCES.unread('EACCES'), REASONS.default));
          });
 
          it.skipIf(ON_WINDOWS)(
@@ -702,7 +702,7 @@ describe('with real files and the default wiring', () => {
                const path = join(dirOf(), 'pipe');
                execFileSync('mkfifo', [path]);
                expect(await sentenceOf(path))
-                  .toStrictEqual({ kind: 'paragraph', text: SENTENCES.unread('ENXIO') });
+                  .toBe(linesOf(SENTENCES.unread('ENXIO'), REASONS.default));
             },
          );
       },

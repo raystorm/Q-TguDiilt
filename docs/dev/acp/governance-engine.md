@@ -42,7 +42,7 @@ Source lives under `.workflow/acp/governance/`.
 
 `evaluateToolCall` takes the config and a report. It is pure; the
 engine's version also logs the decision. The result carries a `reason`
-when it was forced. The steps:
+when it was forced, and its `causes` when it asks. The steps:
 
 1. **`execute`.** No command, or a blank one, is `deny`
    (`missing_command`). Otherwise the command goes through the existing
@@ -59,9 +59,9 @@ when it was forced. The steps:
    on kind alone. A kind outside the vocabulary (a defective driver)
    matches no rule and follows `default`.
 4. **`..` guard.** An `approve` for a path with a `..` segment, whether
-   from a rule or from `default`, becomes `ask` with reason
-   `parent_segment`. A `deny` is unchanged. The guard runs only for
-   kinds that carry paths.
+   from a rule or from `default`, becomes `ask`, with `parent_segment`
+   as its cause. A `deny` is unchanged. The guard runs only for kinds
+   that carry paths.
 5. **Reduce.** The most restrictive path result wins: `deny` over `ask`
    over `approve`.
 6. **No title.** An `ask` result for a `fetch`, `other`, `think`, `read`
@@ -75,11 +75,40 @@ when it was forced. The steps:
    that has no command or path).
 7. **Ask details.** An `ask` carries every path of the report as given,
    plus `command`, `diff` and `rawInput` when present.
+8. **Causes.** An `ask` carries the causes of every path that asks, each
+   code once, in path order. A path that a rule or `default` approves is
+   not a cause, unless the `..` guard turned it into an ask.
 
 A rule applies when it has no `pattern`, its kinds include the report's
 kind, its `path` matches, and its `files` match the last path segment.
 A rule's kinds are its own `kind`; `execute` for a bare `pattern`;
 otherwise `read`, `edit`, `delete`, `move` and `search`.
+
+Every `ask` carries `causes`, one or more `Cause` values that say why it
+asks. A cause is named once, however often it occurs. There are ten
+codes (`ReasonCode`):
+
+- `rule`: a rule says ask. It carries the label of every rule that asked,
+  each once, in order of first appearance (see "Rule labels in logs").
+- `default`: no rule covers the call, and `default` is `ask`.
+- `redirect`: the command has a redirect.
+- `command_substitution`, `special_character`, `unbalanced_quotes` and
+  `variable_expansion`: the checks of "Command parsing". Each failed
+  check is a cause of its own.
+- `unparseable`: the command could not be split.
+- `parent_segment`: a path with a `..` segment, under a rule or `default`
+  that approves.
+- `evaluation_error`: governance failed. The service sets it, never the
+  engine.
+
+The causes of a command come in this order: the failed checks, in the
+order they are listed above, then `unparseable` (when the split failed)
+or `redirect` (when it worked and found one). A command that passes its
+checks has the causes of its segments that ask, each by first
+appearance, then `redirect`. The causes of a tool call are those of its
+paths. A `deny` or an `approve` carries no causes. The service turns
+each code into a fixed sentence (see "Why it asks" in
+[the service boundary](service-boundary.md)).
 
 ## Command parsing
 
@@ -102,6 +131,12 @@ Unparseable, beyond substitution and unbalanced quotes:
 - An operator with no command before it, or a trailing `&&`, `||`, `|`
   or `|&`. A shell rejects these as syntax errors. A trailing `;` or
   `&`, and operators after a closing `)`, are valid.
+
+A command that fails a check is named by every check it fails, not only
+the first, and by `redirect` when the parse works and finds one (when the
+parse fails, `unparseable` is named instead). `splitCommandSegments`
+returns these causes in place of segments, so the command never has
+segments, and neither a rule nor `default` approves it.
 
 Globs: `shell-quote` reports an unquoted `*` or `?` as an operator. The
 engine keeps it as a word of its segment, as written, so
@@ -178,7 +213,10 @@ means no rule matched. A denial forced by a missing field has no
   with paths, each cut at 500 characters with `…`), `matchedRule`,
   `action`, and `reason` when forced (`missing_command`, `missing_paths`,
   `missing_details` (a `fetch`, `other`, `think`, `read` or `search` call
-  with no title) or `parent_segment`). Empty fields are omitted. The plain
+  with no title)). A forced deny keeps its own `reason`. The `reason` of
+  an ask holds the codes of its causes, in order, joined with a comma and
+  a space (`variable_expansion, redirect`). No sentence, rule name or
+  agent text reaches it. Empty fields are omitted. The plain
   `evaluate(command)` entry carries the redacted `command`, `matchedRule`
   and `action`.
   The service log writer redacts a value only when it contains whitespace,

@@ -6,7 +6,7 @@ import type { ToolCallReport } from '../../drivers/governed-driver.js';
 import {
    allow, begin, cardIds, createCx, createDriverSpy, createScriptedDriver, deferred, detailsOf,
    approvalText, eventsOf, flush, fsError, lastTitled, lstatHeld, lstatOf, namedTrace, readReport,
-   reject, requestsOf, runTurn, textParam, updatesOf, type Cx,
+   reasonBlock, reject, requestsOf, runTurn, textParam, updatesOf, type Cx,
 } from './agent.helpers.js';
 
 /** Runs a turn that asks about `report` as the call `c1`; returns what the client was sent. */
@@ -52,6 +52,7 @@ describe('the request: kind, title, paths and raw input', () => {
          title,
          ...(undefined !== paths ? { locations: paths.map(path => ({ path })) } : {}),
          rawInput:   { ...raw, kind: report.kind, agentTitle: report.title },
+         content:    [reasonBlock()],
       });
    });
 
@@ -331,13 +332,14 @@ describe('create or edit', () => {
 describe('the detail and the request carry the same fields', () => {
    it('[H] with an id, both carry five fields and the detail has no status', async () => {
       const { request, detail } = await asked(EDIT);
-      expect(Object.keys(detail).sort())
-         .toEqual(['kind', 'locations', 'rawInput', 'sessionUpdate', 'title', 'toolCallId']);
+      expect(Object.keys(detail).sort()).toEqual(
+         ['content', 'kind', 'locations', 'rawInput', 'sessionUpdate', 'title', 'toolCallId'],
+      );
       expect(detail.sessionUpdate).toBe('tool_call_update');
       const { sessionUpdate, ...fields } = detail;
       expect(fields).toEqual(request);
       expect(Object.keys(request).sort())
-         .toEqual(['kind', 'locations', 'rawInput', 'title', 'toolCallId']);
+         .toEqual(['content', 'kind', 'locations', 'rawInput', 'title', 'toolCallId']);
    });
 
    it('[H] for a call with no id, the card of its own carries the same fields', async () => {

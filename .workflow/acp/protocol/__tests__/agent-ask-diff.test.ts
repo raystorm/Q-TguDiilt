@@ -6,11 +6,11 @@ import { call, gate, update } from '../../drivers/__tests__/fake-governed-driver
 import type { DiffBlock, ToolCallReport } from '../../drivers/governed-driver.js';
 import type { Lstat } from '../agent/ask-title.js';
 import {
-   SENTENCES, TITLE_BLOCK, allow, approvalLinesIn, approvalText, askedAbout, begin, cardIds,
-   createCx, createDriverSpy, createScriptedDriver, deferred, detailsOf, diffsOf, editReport,
-   editWith, eventsOf, fsError, isApprovalLine, isAskDetail, kiroEdit, lastTitled, linePieces,
-   lstatHeld, lstatOf, playScript, readOf, reject, requestsOf, runTurn, updatesOf, type Cx,
-   type LogEntry, type Source,
+   REASONS, SENTENCES, TITLE_BLOCK, allow, approvalLinesIn, approvalText, askedAbout, begin,
+   cardIds, createCx, createDriverSpy, createScriptedDriver, deferred, detailsOf, diffsOf,
+   editReport, editWith, eventsOf, fsError, groupOf, isApprovalLine, isAskDetail, kiroEdit,
+   lastTitled, linePieces, linesOf, lstatHeld, lstatOf, playScript, readOf, reasonBlock, reject,
+   requestsOf, runTurn, updatesOf, type Cx, type LogEntry, type Source,
 } from './agent.helpers.js';
 
 const BLOCK: DiffBlock = { path: '/repo/new.ts', oldText: 'one', newText: 'two' };
@@ -69,7 +69,7 @@ describe('an ask for an edit carries its diff', () => {
    it('[H] one block is in the detail and in the request, with the agent title once', async () => {
       const { request, detail } = await askedAbout(editWith([BLOCK]), { lstat: found() });
       expect(request.title).toBe('Edit /repo/new.ts');
-      expect(request.content).toStrictEqual([TITLE_BLOCK, DIFF]);
+      expect(request.content).toStrictEqual([reasonBlock(), TITLE_BLOCK, DIFF]);
       expect(detail.content).toStrictEqual(request.content);
       expect(JSON.stringify(request.content).split('Edit a.ts')).toHaveLength(2);
    });
@@ -82,6 +82,7 @@ describe('an ask for an edit carries its diff', () => {
       async (_name, title) => {
          const { request } = await askedAbout(editWith([BLOCK], { title }));
          expect(request.content).toStrictEqual([
+            reasonBlock(),
             { type: 'content', content: { type: 'text', text: `Agent's description: ${title}` } }, DIFF,
          ]);
          expect(request.title).toBe('Create /repo/new.ts');
@@ -95,7 +96,7 @@ describe('an ask for an edit carries its diff', () => {
       ['a title of white space characters', '\n\t \r'],
    ])('a blank agent title gives no title block, and the diff stays: %s', async (_name, title) => {
       const { request } = await askedAbout(editWith([BLOCK], { title }));
-      expect(request.content).toStrictEqual([DIFF]);
+      expect(request.content).toStrictEqual([reasonBlock(), DIFF]);
    });
 
    it('several blocks keep their order, and the same path twice is sent twice', async () => {
@@ -111,14 +112,19 @@ describe('an ask for an edit carries its diff', () => {
    it.each([
       ['a report with no blocks', editReport],
       ['a report with an empty list of blocks', { ...editReport, diffBlocks: [] }],
-   ] as Array<[string, ToolCallReport]>)('[H] nothing to send, no content: %s', async (_name, report) => {
-      const { request, detail } = await askedAbout(report);
-      expect(request).not.toHaveProperty('content');
-      expect(detail).not.toHaveProperty('content');
-      expect(Object.keys(request).sort()).toEqual(['kind', 'locations', 'rawInput', 'title', 'toolCallId']);
-      expect(Object.keys(detail).sort())
-         .toEqual(['kind', 'locations', 'rawInput', 'sessionUpdate', 'title', 'toolCallId']);
-   });
+   ] as Array<[string, ToolCallReport]>)(
+      '[H] nothing to send, the content is the group: %s',
+      async (_name, report) => {
+         const { request, detail } = await askedAbout(report);
+         expect(request.content).toStrictEqual([reasonBlock()]);
+         expect(detail.content).toStrictEqual([reasonBlock()]);
+         expect(Object.keys(request).sort())
+            .toEqual(['content', 'kind', 'locations', 'rawInput', 'title', 'toolCallId']);
+         expect(Object.keys(detail).sort()).toEqual(
+            ['content', 'kind', 'locations', 'rawInput', 'sessionUpdate', 'title', 'toolCallId'],
+         );
+      },
+   );
 
    it('[H] no card, stream update or outcome update holds the content or the diff text', async () => {
       const marked = editWith([{ path: '/repo/new.ts', oldText: 'one', newText: NEW_CANARY }]);
@@ -141,7 +147,7 @@ describe('an ask for an edit carries its diff', () => {
       const { cx } = await runTurn([editWith([BLOCK])]);
       const detail = detailsOf(cx)[0].params.update;
       const { toolCall } = requestsOf(cx)[0].params;
-      expect(toolCall.content).toStrictEqual([TITLE_BLOCK, DIFF]);
+      expect(toolCall.content).toStrictEqual([reasonBlock(), TITLE_BLOCK, DIFF]);
       const { sessionUpdate, status, ...fields } = detail;
       expect(fields).toStrictEqual(toolCall);
    });
@@ -156,8 +162,8 @@ describe('an ask for an edit carries its diff', () => {
       '%s that carries blocks asks with no diff',
       async (_name, report) => {
          const { request, detail, cx } = await askedAbout({ ...report, diffBlocks: [BLOCK] });
-         expect(request).not.toHaveProperty('content');
-         expect(detail).not.toHaveProperty('content');
+         expect(request.content).toStrictEqual([reasonBlock()]);
+         expect(detail.content).toStrictEqual([reasonBlock()]);
          expect(approvalLinesIn(cx)).toEqual([approvalText(request.title)]);
       },
    );
@@ -277,7 +283,8 @@ describe('an ask for an edit carries its diff', () => {
    it('after a governance failure the ask still shows the blocks, and the note', async () => {
       const failing = { evaluateToolCall: () => { throw new Error('evaluation blew up'); } };
       const { request } = await askedAbout(editWith([BLOCK]), { governance: failing });
-      expect(request.content).toStrictEqual([TITLE_BLOCK, DIFF]);
+      expect(request.content)
+         .toStrictEqual([reasonBlock(REASONS.evaluation_error), TITLE_BLOCK, DIFF]);
       expect(request.rawInput.note).toBe('governance could not evaluate this action');
    });
 
@@ -287,10 +294,13 @@ describe('an ask for an edit carries its diff', () => {
       const without    = await askedAbout(editReport);
       const { content, ...request } = withBlocks.request;
       const { content: detailContent, ...detail } = withBlocks.detail;
-      expect(content).toStrictEqual([TITLE_BLOCK, { type: 'diff', ...block }]);
+      const { content: noContent, ...noRequest } = without.request;
+      const { content: noDetailContent, ...noDetail } = without.detail;
+      expect(content).toStrictEqual([reasonBlock(), TITLE_BLOCK, { type: 'diff', ...block }]);
       expect(detailContent).toStrictEqual(content);
-      expect(request).toStrictEqual(without.request);
-      expect(detail).toStrictEqual(without.detail);
+      expect([noContent, noDetailContent]).toStrictEqual([[reasonBlock()], [reasonBlock()]]);
+      expect(request).toStrictEqual(noRequest);
+      expect(detail).toStrictEqual(noDetail);
       expect(request.rawInput).toMatchObject({
          agentTitle: 'Edit a.ts', diff: '- a\n+ b', rawInput: { path: '/repo/a.ts' },
       });
@@ -343,11 +353,13 @@ describe.each(SOURCES)('a create claim from %s', (_source, run, verb) => {
          const block = { path, oldText: null, newText: 'NEW-TEXT' };
          const { request, detail, cx, logger } = await run(block, lookup(path));
          expect(request.title).toBe(title);
-         for (const sent of [request, detail]) { expect(sent).not.toHaveProperty('content'); }
-         expect(linePieces(cx)).toStrictEqual([
-            { kind: 'paragraph', text: `Approval needed: \`${title}\`` },
-            { kind: 'paragraph', text: sentence },
-         ]);
+         const group = linesOf(sentence, REASONS.default);
+         for (const sent of [request, detail]) {
+            expect(sent.content).toStrictEqual([reasonBlock(group)]);
+         }
+         expect(linePieces(cx))
+            .toStrictEqual([{ kind: 'paragraph', text: `Approval needed: \`${title}\`` }]);
+         expect(groupOf(cx)).toBe(group);
          expect(JSON.stringify([cx.calls, logger.entries])).not.toContain(LOOKUP_CANARY);
       },
    );
@@ -411,9 +423,8 @@ describe('which blocks are sent', () => {
             { type: 'diff', ...blocks[2] },
             { type: 'diff', ...blocks[3], path: '/work/src/relative.ts' },
          ]);
-         expect(linePieces(cx)[1]).toStrictEqual({
-            kind: 'paragraph', text: SENTENCES.unread('EACCES', '/repo/denied.ts'),
-         });
+         expect(groupOf(cx))
+            .toBe(linesOf(SENTENCES.unread('EACCES', '/repo/denied.ts'), REASONS.default));
       },
    );
 
@@ -491,9 +502,8 @@ describe('which blocks are sent', () => {
                { type: 'diff', path: existing, oldText: FILE_CANARY, newText: 'new' },
                { type: 'diff', path: missing, oldText: null, newText: 'new' },
             ]);
-            expect(linePieces(cx)[1]).toStrictEqual({
-               kind: 'paragraph', text: SENTENCES.unread('ENOENT', dangling),
-            });
+            expect(groupOf(cx))
+               .toBe(linesOf(SENTENCES.unread('ENOENT', dangling), REASONS.default));
             expect(JSON.stringify(logger.entries)).not.toContain(FILE_CANARY);
          },
       );
@@ -537,7 +547,7 @@ describe('what a diff and the agent title leave in logs and errors', () => {
          const title = 'CANARY-TITLE-9c0d';
          const { request, cx, logger } = await askedAbout(editWith([BLOCK], { title }));
          expect(request.rawInput.agentTitle).toBe(title);
-         expect(request.content[0].content.text).toContain(title);
+         expect(request.content[1].content.text).toContain(title);
          expect(updatesOf(cx, cardIds(cx)[0])[0].title).toBe(title);
          expect(request.title).not.toContain(title);
          expect(approvalLinesIn(cx)[0]).not.toContain(title);

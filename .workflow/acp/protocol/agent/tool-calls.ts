@@ -2,10 +2,12 @@
  * The tool calls of a turn. Governance decides each call a driver reports: approve and deny map
  * straight through, and an ask goes to the user as a detail update followed by a permission
  * request. Both name the call with a title the service makes, never one the agent wrote. An ask
- * for an edit also carries the diff against the file as it is now, in the detail, the request and
- * the chat line; the service reads the file for that, only for an ask, and only to display it.
- * When the old text cannot be shown, the chat line says why instead. Anything that goes wrong
- * denies. The service never answers an ask itself.
+ * also says why it asks: one fixed sentence for each cause governance names, in the chat line and
+ * as the first block of the content of the detail and the request. An ask for an edit also
+ * carries the diff against the file as it is now, in the detail, the request and the chat line;
+ * the service reads the file for that, only for an ask, and only to display it. When the old text
+ * cannot be shown, a sentence says why instead. Anything that goes wrong denies. The service never
+ * answers an ask itself.
  */
 import { lstat as fsLstat } from 'node:fs/promises';
 import { DiffBlock, ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
@@ -17,6 +19,7 @@ import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { AskCard, AskShown, Cards, Outcome, ownCard } from '../cards.js';
 import type { UpdateSink, UpdateSlot } from '../update-sink.js';
 import { askContent, sendableBlocks } from './ask-diff.js';
+import { askGroup } from './ask-reason.js';
 import { Lstat, approvalLine, askTitle, onceLookup, usablePaths } from './ask-title.js';
 import type { ClientContext } from './index.js';
 import { type ReadFile, onceRead, readFileBytes } from './read-file.js';
@@ -122,15 +125,17 @@ export function createToolCalls(
    }
 
    /**
-    * The title of an ask, the diff blocks it sends and the sentences for the blocks it cannot show,
-    * or `undefined` when the turn is aborted first. They wait for the file system, so the abort
-    * must not wait for them: a lookup or a read that never returns holds nothing, and no read
-    * starts once the turn is aborted. One lookup per path serves the title and the blocks, and one
-    * read per path and part serves all the blocks.
+    * The title of an ask, the diff blocks it sends and the sentences for the blocks it cannot show
+    * and for a line break it assumed, or `undefined` when the turn is aborted first. They wait for
+    * the file system, so the abort must not wait for them: a lookup or a read that never returns
+    * holds nothing, and no read starts once the turn is aborted. One lookup per path serves the
+    * title and the blocks, and one read per path and part serves all the blocks.
     */
    async function shownUnlessAborted(
       report: ToolCallReport, signal: AbortSignal,
-   ): Promise<{ title: string; blocks: DiffBlock[]; notes: string[] } | undefined> {
+   ): Promise<
+      { title: string; blocks: DiffBlock[]; notShown: string[]; joined: string[] } | undefined
+   > {
       let stop!: () => void;
       const aborted = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
       signal.addEventListener('abort', stop, { once: true });
@@ -226,7 +231,10 @@ export function createToolCalls(
          logger.warn('governance_decision', {
             ...context, kind: report.kind, action: 'ask', reason: 'evaluation_error',
          });
-         decision = { action: 'ask', details: { ...askDetails(report), command: report.command } };
+         decision = {
+            action: 'ask', causes: [{ code: 'evaluation_error' }],
+            details: { ...askDetails(report), command: report.command },
+         };
          note     = GOVERNANCE_UNAVAILABLE_NOTE;
       }
 
@@ -240,15 +248,16 @@ export function createToolCalls(
       // An abort during the lookup or the read ends the call before anything is shown.
       const made = await shownUnlessAborted(report, signal);
       if (undefined === made || signal.aborted) { return denyCancelled(context, 'cancel'); }
-      const { title, blocks, notes } = made;
+      const { title, blocks, notShown, joined } = made;
       const locations = usablePaths(report).map(path => ({ path }));
-      const content   = askContent(report, blocks);
+      const group     = askGroup({ notShown, causes: decision.causes ?? [], joined });
+      const content   = askContent(report, blocks, group);
       const shown: AskShown = {
          kind: report.kind, title, ...(0 < locations.length ? { locations } : {}),
          ...(undefined !== content ? { content } : {}),
       };
       const card = {
-         ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, blocks, notes),
+         ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, group, blocks),
       };
       return askForApproval(context, card, cx, signal, slot);
    }

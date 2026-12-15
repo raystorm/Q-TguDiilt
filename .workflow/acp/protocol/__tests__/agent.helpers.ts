@@ -901,8 +901,13 @@ export const denials: Array<[string, () => Cx, Record<string, unknown>]> = [
 export const textsIn = (cx: Cx) =>
    traceOf(cx).filter(entry => entry.startsWith('text:')).map(entry => entry.slice(5));
 
-/** The chat line before an approval request, for a title with no backtick and no line break. */
-export const approvalText = (title: string) => `\n\nApproval needed: \`${title}\`\n\n`;
+/**
+ * The chat line before an approval request, for a title with no backtick and no line break: the
+ * title, then the group of sentences. The group is that of an ask no rule covers (the default
+ * sentence) unless the test gives another; `null` is an ask with no group.
+ */
+export const approvalText = (title: string, group: string | null = REASONS.default) =>
+   `\n\nApproval needed: \`${title}\`\n\n${null === group ? '' : `\n\n${group}\n\n`}`;
 
 /** The approval lines the client was sent, in order. */
 export const approvalLinesIn = (cx: Cx) =>
@@ -1103,6 +1108,45 @@ export const SENTENCES = {
       + 'with no empty line before it. The agent may join it differently.',
 };
 
+/** What a label looks like in a sentence: in a code span. */
+const spanned = (label: string) => `\`${label}\``;
+
+/**
+ * The fixed sentence of each code, in the words the user approved. The `rule` sentence names the
+ * labels it is given, each in a code span.
+ */
+export const REASONS = {
+   rule:     (...labels: string[]) =>
+      `A governance rule asks for this: ${labels.map(spanned).join(', ')}.`,
+   default:  'No governance rule covers this, and the default is to ask.',
+   redirect: 'The command reads or writes a file (`>`, `>>`, `<`); the target is not checked.',
+   command_substitution: 'The command has `$(` or a backtick, which governance cannot check.',
+   special_character:    'The command has `#`, a tab or a line break, '
+      + 'which governance cannot check.',
+   unbalanced_quotes:    'The command\'s quotes do not close.',
+   variable_expansion:   'The command uses a `$` variable outside single quotes.',
+   unparseable:          'Governance could not split the command.',
+   parent_segment:       'The path holds `..`, so governance cannot tell where it points.',
+   evaluation_error:     'Governance could not evaluate this action.',
+};
+
+/** The group in the lines form: a sentence on each line, two spaces ending all but the last. */
+export const linesOf = (...sentences: string[]) => sentences.join('  \n');
+
+/**
+ * The group in the bulleted form: every sentence a bullet; a sentence with labels has them as
+ * sub-bullets.
+ */
+export const bulletsOf = (...items: Array<string | { lead: string; labels: string[] }>) =>
+   items.map(item => 'string' === typeof item
+      ? `- ${item}`
+      : [`- ${item.lead}`, ...item.labels.map(label => `  - ${spanned(label)}`)].join('\n'))
+      .join('\n');
+
+/** The text block that holds the group of an ask: the first item of its content. */
+export const reasonBlock = (group: string = REASONS.default) =>
+   ({ type: 'content', content: { type: 'text', text: group } });
+
 /** A chat line read as markdown: paragraphs, and fenced blocks. */
 export type Piece = { kind: 'paragraph'; text: string }
    | { kind: 'fence'; length: number; body: string };
@@ -1144,11 +1188,28 @@ export function parseLine(text: string): Piece[] {
 export const replaceBody = (path: string, oldText: string, newText: string) =>
    [`--- ${path}`, oldText, `+++ ${path}`, newText].join('\n');
 
-/** The pieces of the one chat line an ask sent. */
-export function linePieces(cx: Cx): Piece[] {
+/** Every piece of the one chat line an ask sent: the title, the group, then each diff. */
+export function wholeLine(cx: Cx): Piece[] {
    const lines = approvalLinesIn(cx);
    expect(lines).toHaveLength(1);
    return parseLine(lines[0]);
+}
+
+/**
+ * The pieces of the one chat line an ask sent, without its group of sentences: the title, then
+ * each diff. The group is the paragraph after the title; `groupOf` reads it.
+ */
+export function linePieces(cx: Cx): Piece[] {
+   const [title, group, ...diffs] = wholeLine(cx);
+   expect(group?.kind).toBe('paragraph');
+   return [title, ...diffs];
+}
+
+/** The group of sentences of the one chat line an ask sent: the paragraph after the title. */
+export function groupOf(cx: Cx): string {
+   const group = wholeLine(cx)[1];
+   expect(group?.kind).toBe('paragraph');
+   return 'paragraph' === group?.kind ? group.text : '';
 }
 
 /**

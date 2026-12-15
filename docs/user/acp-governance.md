@@ -311,6 +311,11 @@ whitespace other than a plain space (a newline or tab, for example), a
 `&& ls`) — it always resolves to `ask`. It is never silently approved or
 denied. Anything ambiguous defaults to asking.
 
+The approval request says why. It names every one of these checks that the command fails, not
+only the first, and a redirect when governance finds one in the command. A command that fails a
+check always asks: neither a rule nor the default can approve it. See "Why it asks" in the
+[JetBrains guide](acp-jetbrains.md#approvals).
+
 A `$` inside single quotes is plain text, so `awk '{ print $1 }'` is
 not affected.
 
@@ -318,10 +323,18 @@ not affected.
 
 Every decision is logged with its kind, matched rule and action. Shell
 commands are redacted; file paths are logged as given, each cut at 500
-characters. A result that governance forced carries a reason:
-`missing_command`, `missing_paths`, `missing_details` (a `fetch`,
-`other`, `think`, `read` or `search` call with no title) or
-`parent_segment`. Diffs, raw requests and the agent's title are never
+characters. A call that governance denied because the report lacked
+something carries that as its reason: `missing_command`, `missing_paths`
+or `missing_details` (a `fetch`, `other`, `think`, `read` or `search` call
+with no title). A call that asks carries the reasons it asks, as codes,
+in the order the approval request names them, joined with a comma and a
+space, for example `variable_expansion, redirect`. The codes are `rule`,
+`default`, `redirect`, `command_substitution`, `special_character`,
+`unbalanced_quotes`, `variable_expansion`, `unparseable`, `parent_segment`
+(a path with `..`) and `evaluation_error`. The reason holds the codes
+only. It never holds the sentences of the approval request, the names of
+the rules or the agent's text; the matched rule is logged in its own
+field, as before. Diffs, raw requests and the agent's title are never
 logged. The approval title and the chat line are not logged either;
 only the command and the paths above are.
 
@@ -340,11 +353,16 @@ only the command and the paths above are.
 - **A shadow warning in the log** — an earlier rule hides a later one.
   Move the narrow rule above the broad one.
 - **An edit is approved by a rule but still asks** — its path contains
-  a `..` segment.
+  a `..` segment. The request says so, and the logged reason is
+  `parent_segment`.
 - **An edit is denied without asking** — the report had no paths (or a
   command had none); check the logged reason.
 - **A fetch or other tool call is denied without asking** — it had no
   title; the logged reason is `missing_details`.
 - **An expected auto-approve command asks instead** — it likely
   contains an unquoted newline, a `#`, or something that can't be
-  safely parsed; this is fail-closed by design.
+  safely parsed; this is fail-closed by design. The request names each
+  check the command fails, and the logged reason holds their codes.
+- **A call asks and you want to know why** — the approval request says
+  why, in fixed sentences. The logged reason of the ask holds the same
+  causes as codes.
