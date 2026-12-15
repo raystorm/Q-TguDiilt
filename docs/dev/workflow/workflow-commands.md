@@ -103,20 +103,22 @@ Read HANDOFF.md and activate profile specified in "To:" field.
 - Ignores prior conversation history
 
 **Example:**
-```
+````markdown  
 User: "@start"
 
+```markdown  
 === Context Status ===  
 Profile: Builder  
 WorkflowId: wf-some-task-title  
 Rules Loaded: 12 files  
 Context: 42%  
 ======================  
+```
 
 Reading HANDOFF.md...
 Task: Implement schema changes
 Proceeding with implementation...
-```
+````
 
 ---
 
@@ -138,20 +140,22 @@ Read MESSAGE.md and activate profile specified in "To:" field.
 - Used in new chat tab for isolated work
 
 **Example:**
-```
+````markdown  
 User: "@receive"
 
+```markdown  
 === Context Status ===  
 Profile: PromptEngineer  
 WorkflowId: wf-some-story-title  
 Rules Loaded: 10 files  
 Context: 38%  
-======================  
+======================
+```
 
 Reading MESSAGE.md...
 Task: Review and integrate rule draft
 Proceeding with review...
-```
+````
 
 ---
 

@@ -221,7 +221,8 @@ for one turn and drops it when the turn ends, so nothing crosses turns.
   - `denied by governance`: a rule denied it, or the report was unusable.
     The status is `failed`.
   - `allowed by you`, `rejected by you`: the user's answer to an ask. A
-    rejection sets the status `failed`.
+    rejection sets the status `failed`. "Reject and ask why" ends as
+    `rejected by you` too.
   - `cancelled`: the turn was cancelled, or the IDE answered the ask
     cancelled.
   - `Approval process errored: request denied`: the answer was not
@@ -387,6 +388,9 @@ After each turn:
 - A turn that was cancelled stops the steps (`cancelled`). A turn that ended abnormally stops
   them (`abnormal_end`). A failed delivery to the IDE stops them (`failed`), because they
   would otherwise run unseen. The abort signal is read after every wait.
+- A turn in which the user answered a request "Reject and ask why" does not decide the step.
+  The loop sends one follow-up prompt in the same session and runs another turn first (see
+  "Reject and ask why"). The step, its start time and the profile hops stay as they are.
 - A prompt that holds both a handoff and a send, typed (`detectHandoff` and `detectSend`), stops
   after its turn with `several_suggestions`. A completion block that holds both stops the same way.
 - If the last command was a handoff (typed by the user, found by `detectHandoff`, or sent by
@@ -466,7 +470,8 @@ The first step that applies decides the outcome:
 - **Fresh.** Modified at or after the start of the turn, by modification time only; the text of
   a file never decides freshness. A stale file is not read and does not count, so a leftover from
   an earlier turn or workflow never confirms and never makes a fresh file `ambiguous`. A
-  follow-up turn, or a hop back to the same profile, needs a new write.
+  later turn, or a hop back to the same profile, needs a new write. The follow-up of "Reject and
+  ask why" is no step: it does not move the start, so a file written before it still counts.
 - **Ambiguity across workflows.** The workflow id is part of the file name, so two workflows
   that run the same profile at once leave two fresh files. The check does not choose between
   them; it stops.
@@ -506,14 +511,16 @@ run in this order, and the first failure decides. After a send turn, sent or typ
 first check and the message-file check run. The send takes no status check.
 
 1. No tool call of the turn was refused. `runTurn` returns the turn's `refused` list, one
-   `{ title, outcome }` per call. A call is refused when its outcome is `denied`, `rejected`,
-   `cancelled` or `errored` (see "Tool-call cards"), or when a driver reports it after its turn
-   ended (`turn_ended`). The gate reads the list once the turn's text is delivered. It is one
-   array for the turn and is never copied, so a late call that arrives before the gate runs
-   counts, and one that arrives after the command went out does not. A refusal in an earlier
-   turn, such as the work turn before a typed handoff, does not count. A call refused and then
-   allowed in the same turn still stops it. The check reads no file and needs no profile. Stop
-   reason `call_refused`.
+   `{ title, outcome }` per call, with `explain: true` on a call the user answered "Reject and ask
+   why". A call is refused when its outcome is `denied`, `rejected`, `cancelled` or `errored`
+   (see "Tool-call cards"), or when a driver reports it after its turn ended (`turn_ended`). A
+   call marked `explain` does not count (see "Reject and ask why"). The gate reads the list once
+   the turn's text is delivered. It is one array for the turn and `runTurn` never copies it, so a
+   late call that arrives before the gate runs counts, and one that arrives after the command went
+   out does not. When the turn had follow-ups, the gate reads the lists of every turn of the run
+   the same way. A refusal in an earlier turn, such as the work turn before a typed handoff, does
+   not count. A call refused and then allowed in the same turn still stops it. The check reads no
+   file and needs no profile. Stop reason `call_refused`.
 2. The changeover file was written for this turn and names the target (`checkHandoff`). Stop
    reasons `handoff_not_written` and `message_not_written`, or `unknown_profile`.
 3. For a handoff only: the chat has a profile (`no_profile` otherwise, and nothing is read),
@@ -596,7 +603,8 @@ handling").
 - `parseCompletionBlock`: the grammar above.
 - `checkHandoff`: the check before `@start`.
 - `checkStatus`: the check before the steps continue.
-- `titleOf`: the title of a refused call.
+- `titleOf`: the title of a refused call, which the follow-up of "Reject and ask why" names too.
+- `followUpPrompt` and `MAX_FOLLOW_UPS`: the wording of the follow-up and the limit of 3.
 - `detectHandoff` and `detectSend`: what counts as a typed handoff or send.
 - `runLoop`, `runTurn`, `applyActivation` and the end of a trip: the steps.
 
@@ -766,8 +774,9 @@ never one the agent wrote:
    command cannot start a second line or close the span. The block of
    sentences follows the title, and then, for an edit, each diff block to
    send (see "The chat line").
-3. The approval request (`session/request_permission`) with allow/reject
-   options. Its `toolCall` holds the same fields as the detail update
+3. The approval request (`session/request_permission`) with allow and reject
+   options, and a third, "Reject and ask why", when the turn offers it (see
+   "Reject and ask why"). Its `toolCall` holds the same fields as the detail update
    (`toolCallId`, `kind`, `title`, `locations`, `rawInput` and `content`),
    so the IDE shows the same thing whichever message it renders. The
    exported `ask()` helper (an ask with no tool
@@ -786,8 +795,9 @@ does not prove that only approved calls run (`governance_unrequested`).
 `AskDetails` is the governance ⇄ boundary contract:
 governance produces it, the boundary delivers it.
 
-The user's answer is one of `allow`, `reject`, `cancelled`, or `invalid`
-(a missing outcome or an unknown option). Only `allow` approves.
+The user's answer is one of `allow`, `reject`, `explain`, `cancelled`, or `invalid`
+(a missing outcome or an unknown option, which includes `explain` when the request did not offer
+it). Only `allow` approves.
 
 ### The title
 
@@ -978,6 +988,59 @@ path in the ask, each sentence names its path in a code span, as in "Current con
 - A call a rule decides, a call reported after its turn ended or after the
   cancel, and the `ask()` helper send no line.
 
+### Reject and ask why
+
+A request made in a turn offers a third option after Allow and Reject: `explain`, shown as
+"Reject and ask why" (`kind: reject_once`, like Reject). The permission answer carries only the
+option the user chose, with no text, and a second prompt cannot go to the agent while a turn runs
+(`TurnInProgressError`). So the answer cannot carry a reason, and the service asks the agent for
+it in a follow-up after the turn.
+
+- **When it is offered.** `runLoop` passes `offerExplain` to `runTurn`, which passes it to every
+  ask of that turn. It is true while fewer than `MAX_FOLLOW_UPS` (3) follow-ups have gone in the
+  run. The exported `ask()` helper has no turn and never offers it. An `explain` answer to a
+  request that did not offer it is `invalid`.
+- **What the answer does.** The call is denied as a Reject is: the card's outcome is `rejected`
+  (status `failed`), and `governance_outcome` is written with `action: deny`, `answeredBy: user`
+  and `reason: explain`. The call joins the turn's `refused` list with `explain: true`.
+- **The follow-up.** When a turn ends normally and its `refused` list holds a call marked
+  `explain`, `runLoop` does not decide the step. It sends `followUpPrompt` in the same session
+  and runs another turn. The prompt names each marked call once, in the order asked, by the title
+  `titleOf` makes (the kind in lower case, then the first path or the command, cleaned and cut at
+  120 characters), each in a code span. No word of the agent's enters it. It is one paragraph,
+  wrapped here. For one call:
+
+  ```text
+  You asked for approval of `<title>` and the user rejected it. Say exactly what you asked to
+  do (the command, or the file and the change) and why, then ask again.
+  ```
+
+  For several calls: "You asked for approval of `a`, `b` and `c`, and the user rejected each of
+  them. For each, say exactly what you asked to do (the command, or the file and the change) and
+  why, then ask again." It asks for the action as well as the reason, because some asks reach the
+  user with no file, diff or command shown.
+- **How it shows.** As a paragraph of its own, sent through the sink before the follow-up turn
+  runs. It is service text, but not a changeover: no `Changeover:` line, no `changeover_sent`
+  entry and no change to `profileHop`. One suggested handoff plus its start counts as one profile
+  change, as before.
+- **The step waits.** The turn and its follow-up turns make one run. It ends at the first turn
+  with no call marked `explain`, and the step is decided from that last turn alone. The
+  completion block is read from its text only, so a suggestion in the original turn does not carry
+  over. A typed or sent handoff or send is checked against the files as before, and `startedAt`
+  is not moved. The gate reads the refused calls of every turn of the run, without the marked
+  ones. The lists of the earlier turns are kept by reference, so a late call still joins. A plain
+  Reject in the follow-up turn, and any other refused call of the original turn, stop the step
+  with `call_refused`, and the files stay as they are.
+- **The limit.** `runLoop` counts the follow-ups of the run in a local, so the count starts again
+  with each prompt, and when a run ends. The turn after the third follow-up runs with
+  `offerExplain` false, and its requests offer Allow and Reject only.
+- **When none goes.** The checks that stop a step run first, so a cancel, an abnormal end and a
+  failed delivery of the turn's text send none, and the pending step is dropped. A driver failure
+  throws out of `runTurn`, so none goes either. A plain Reject sends none.
+- **A failed delivery of the follow-up.** The loop stops with `failed`. The update sink drops
+  every later send once a send has failed, so "Automatic changeover stopped." cannot reach the
+  chat in that case.
+
 ### Failure handling
 
 Anything but an explicit allow denies, and the session stays usable:
@@ -985,6 +1048,7 @@ Anything but an explicit allow denies, and the session stays usable:
 | Situation                            | Result                                           | Logged reason      |
 |--------------------------------------|--------------------------------------------------|--------------------|
 | User rejects                         | deny                                             | none               |
+| User rejects and asks why            | deny; the call is marked for the follow-up       | `explain`          |
 | IDE answers cancelled                | deny                                             | `cancelled`        |
 | Answer missing or unrecognized       | deny                                             | `invalid_answer`   |
 | Detail update, line or request fails | deny; no request follows a failed update or line | `ask_failed`       |
@@ -1016,7 +1080,9 @@ After an ask or a failure the handler writes a `governance_outcome`
 entry: `sessionId`, `callId`, `action`, `answeredBy` (`user`, `failure`
 or `cancel`), and `reason` when there is one. It shares `sessionId` and
 `callId` with the engine's `governance_decision` entry for the same
-report. A report decided by a rule writes only the decision entry. The
+report. A report decided by a rule writes only the decision entry. "Reject and ask why"
+writes the entry of a Reject plus `reason: explain`, and nothing else: the follow-up, its
+titles and its text are not logged. The
 title, the sentences, the diff, the chat line, the lookup and the read
 write no entry: the title, the sentences, the names of the rules, the
 command, the paths, the diff and the text of a file reach the client

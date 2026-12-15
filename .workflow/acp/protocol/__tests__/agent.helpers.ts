@@ -384,6 +384,7 @@ export const editReport: ToolCallReport = {
 
 export const allow  = { outcome: 'selected', optionId: 'allow'  };
 export const reject = { outcome: 'selected', optionId: 'reject' };
+export const explain = { outcome: 'selected', optionId: 'explain' };
 
 export type Cx = ReturnType<typeof createCx>;
 
@@ -981,13 +982,17 @@ export const stopsOf = (rig: LoopRig, way: Way) =>
 /**
  * Starts a handoff from Planner to Enforcer in a chat that opens as Planner: Planner suggests it
  * (`sent`), or the user types it (`typed`). The handoff turn plays `turn` and its prompt uses `cx`.
- * The `turn` of the result is that prompt, not awaited.
+ * The `turn` of the result is that prompt, not awaited. `later` queues the turns that come after the
+ * handoff turn, as `startSend` does.
  */
-export async function startHandoff(rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx())
+export async function startHandoff(
+   rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx(), later: () => void = () => undefined,
+)
 {
    const work = 'sent' === way ? suggests(rig, 'Planner', 'Enforcer') : [say('Planner works.')];
    rig.scripted.alpha.script(work);
    rig.scripted.alpha.script(turn);
+   later();
    const sessionId = await openChat(rig);
    if ('typed' === way) { await sendPrompt(rig, sessionId, 'as Planner go'); }
    const prompt = 'sent' === way ? 'as Planner go' : '@handoff to=Enforcer';
@@ -995,9 +1000,11 @@ export async function startHandoff(rig: LoopRig, way: Way, turn: ScriptStep[], c
 }
 
 /** `startHandoff`, awaited: the chat and the response of the prompt that holds the handoff turn. */
-export async function runHandoff(rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx())
+export async function runHandoff(
+   rig: LoopRig, way: Way, turn: ScriptStep[], cx: Cx = createCx(), later: () => void = () => undefined,
+)
 {
-   const started = await startHandoff(rig, way, turn, cx);
+   const started = await startHandoff(rig, way, turn, cx, later);
    return { sessionId: started.sessionId, response: await started.turn };
 }
 
@@ -1038,6 +1045,15 @@ export const refusals: Array<[string, { rules: GovernanceRule[]; client: () => C
    ['cancelled', { rules: [], client: () => createCx({ permission: { outcome: 'cancelled' } }) }],
    ['errored',   { rules: [], client: () => createCx({ respond: () => undefined }) }],
 ];
+
+/** The one line a stop shows when a call of the turn was not approved; `more` counts the other ones. */
+export function refusedLine(turn: 'handoff' | 'send', title: string, outcome: string, target: string, more = 0)
+{
+   const [sent, retry] = 'handoff' === turn ? ['@start', '@handoff'] : ['@receive', '@send'];
+   const others = 0 === more ? '' : ` and ${more} more`;
+   return `\`${sent}\` was not sent: a call in the ${turn} turn was not approved: `
+      + `\`${title}\` (\`${outcome}\`)${others}. Run \`${retry} to=${target}\` again.`;
+}
 
 
 /** An edit report of `/repo/new.ts` that carries `diffBlocks`; `extra` replaces any of its fields. */

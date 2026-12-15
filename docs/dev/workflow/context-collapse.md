@@ -28,7 +28,7 @@ Context collapse occurs when a profile loses awareness of its rules and mandator
 
 When you activate a profile with @start or @receive, you should immediately see:
 
-```
+```markdown  
 === Context Status ===  
 Profile: Builder  
 WorkflowId: wf-some-task-title  

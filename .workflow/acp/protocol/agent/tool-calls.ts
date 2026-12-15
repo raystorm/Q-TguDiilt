@@ -7,7 +7,8 @@
  * carries the diff against the file as it is now, in the detail, the request and the chat line;
  * the service reads the file for that, only for an ask, and only to display it. When the old text
  * cannot be shown, a sentence says why instead. Anything that goes wrong denies. The service never
- * answers an ask itself.
+ * answers an ask itself. The request of a call in a turn also offers "Reject and ask why", which
+ * denies the call like a Reject and marks it, so that the loop can send the follow-up.
  */
 import { lstat as fsLstat } from 'node:fs/promises';
 import { DiffBlock, ToolCallDecision, ToolCallReport } from '../../drivers/governed-driver.js';
@@ -28,11 +29,14 @@ import { Refused, RefusedOutcome, titleOf } from './refused.js';
 export const SESSION_UPDATE = 'session/update';
 const REQUEST_PERMISSION = 'session/request_permission';
 
-/** How the IDE answered an approval request. `invalid` is anything unrecognized. */
-export type AskAnswer = 'allow' | 'reject' | 'cancelled' | 'invalid';
+/**
+ * How the IDE answered an approval request. `explain` is "Reject and ask why", valid only when the
+ * request offered it. `invalid` is anything unrecognized.
+ */
+export type AskAnswer = 'allow' | 'reject' | 'explain' | 'cancelled' | 'invalid';
 
-/** What governance decided, and the outcome the call's card shows. */
-interface Decided { decision: ToolCallDecision; outcome: Outcome }
+/** What governance decided, and the outcome the call's card shows; `explain` when the user asked why. */
+interface Decided { decision: ToolCallDecision; outcome: Outcome; explain?: true }
 
 /** The outcomes that mean the call was not approved. */
 const isRefused = (outcome: Outcome): outcome is Exclude<RefusedOutcome, 'turn_ended'> =>
@@ -61,8 +65,9 @@ export function createToolCalls(
     * no request: the user is never asked about what they were not shown. Returns
     * `{ approved, answer }`. Anything
     * but an explicit allow is not approved; an unrecognized answer is
-    * reported as `invalid` so the caller can tell it from a user's rejection.
-    * Denial or cancellation leave the session usable.
+    * reported as `invalid` so the caller can tell it from a user's rejection. The third option,
+    * "Reject and ask why", is offered only when `offerExplain` is set; an ask outside a turn never
+    * offers it. Denial or cancellation leave the session usable.
     */
    async function askVia(
       target: { sessionId: string },
@@ -70,6 +75,7 @@ export function createToolCalls(
       cx: ClientContext,
       sendDetail: (update: unknown) => Promise<boolean>,
       issued: () => void,
+      offerExplain = false,
    ): Promise<{ approved: boolean; answer: AskAnswer }> {
       const sent = await sendDetail(card.update);
       if (!sent) { throw new Error('the ask detail was not delivered'); }
@@ -83,6 +89,8 @@ export function createToolCalls(
          options: [
             { kind: 'allow_once',  name: 'Allow',  optionId: 'allow'  },
             { kind: 'reject_once', name: 'Reject', optionId: 'reject' },
+            ...(offerExplain
+               ? [{ kind: 'reject_once', name: 'Reject and ask why', optionId: 'explain' }] : []),
          ],
       });
       issued();
@@ -92,6 +100,7 @@ export function createToolCalls(
       if ('selected' === outcome?.outcome) {
          if ('allow'  === outcome.optionId) { return { approved: true,  answer: 'allow'  }; }
          if ('reject' === outcome.optionId) { return { approved: false, answer: 'reject' }; }
+         if (offerExplain && 'explain' === outcome.optionId) { return { approved: false, answer: 'explain' }; }
       }
       else if ('cancelled' === outcome?.outcome) { return { approved: false, answer: 'cancelled' }; }
       return { approved: false, answer: 'invalid' };
@@ -157,7 +166,8 @@ export function createToolCalls(
    /**
     * Asks the user about one tool call and logs how it ended. A throw (the
     * detail update or the request failed) or an unrecognized answer denies,
-    * logged; the IDE's error text is never logged.
+    * logged; the IDE's error text is never logged. "Reject and ask why" is logged as a Reject with
+    * `reason: 'explain'`.
     */
    async function askForApproval(
       context: { sessionId: string; callId: number },
@@ -165,13 +175,14 @@ export function createToolCalls(
       cx: ClientContext,
       signal: AbortSignal,
       slot: UpdateSlot,
+      offerExplain: boolean,
    ): Promise<Decided> {
       // After the abort nothing more is shown: the call ends as cancelled.
       const send = (update: unknown) => signal.aborted ? Promise.resolve(false) : slot.send(update);
       let result: { approved: boolean; answer: AskAnswer };
       try {
          result = await askVia(
-            { sessionId: context.sessionId }, card, cx, send, () => slot.release(),
+            { sessionId: context.sessionId }, card, cx, send, () => slot.release(), offerExplain,
          );
       }
       catch {
@@ -197,8 +208,10 @@ export function createToolCalls(
          ...context, action: result.approved ? 'approve' : 'deny', answeredBy: 'user',
       };
       if ('cancelled' === result.answer) { outcome.reason = 'cancelled'; }
+      if ('explain' === result.answer) { outcome.reason = 'explain'; }
       logger.info('governance_outcome', outcome);
       if ('cancelled' === result.answer) { return { decision: 'deny', outcome: 'cancelled' }; }
+      if ('explain' === result.answer) { return { decision: 'deny', outcome: 'rejected', explain: true }; }
       return result.approved
          ? { decision: 'approve', outcome: 'allowed' }
          : { decision: 'deny',    outcome: 'rejected' };
@@ -218,6 +231,7 @@ export function createToolCalls(
       signal: AbortSignal,
       slot: UpdateSlot,
       cards: Cards,
+      offerExplain: boolean,
    ): Promise<Decided> {
       const context = { sessionId, callId: ++callSeq };
 
@@ -259,7 +273,7 @@ export function createToolCalls(
       const card = {
          ...cards.askCard(report.id, specifics, shown), line: approvalLine(title, group, blocks),
       };
-      return askForApproval(context, card, cx, signal, slot);
+      return askForApproval(context, card, cx, signal, slot, offerExplain);
    }
 
    /**
@@ -267,7 +281,8 @@ export function createToolCalls(
     * governance and the user decide leave after the ask detail and its request. A call whose
     * card was never sent announces it first. When the call is decided its card gets the
     * outcome. A call that needs no ask releases the place as it returns. A call that was not approved
-    * joins the turn's `refused` list, for the gate of the changeover.
+    * joins the turn's `refused` list, for the gate of the changeover; a call the user rejected with
+    * "Reject and ask why" carries that mark there.
     */
    async function handleToolCall(
       sessionId: string,
@@ -277,6 +292,7 @@ export function createToolCalls(
       sink: UpdateSink,
       cards: Cards,
       refused: Refused[],
+      offerExplain: boolean,
    ): Promise<ToolCallDecision> {
       const slot = sink.reserve();
       try {
@@ -285,10 +301,12 @@ export function createToolCalls(
             const card = cards.announce(id, report);
             if (undefined !== card) { void slot.send(card); }
          }
-         const { decision, outcome } = await decideToolCall(
-            sessionId, report, cx, signal, slot, cards,
+         const { decision, outcome, explain } = await decideToolCall(
+            sessionId, report, cx, signal, slot, cards, offerExplain,
          );
-         if (isRefused(outcome)) { refused.push({ title: titleOf(report), outcome }); }
+         if (isRefused(outcome)) {
+            refused.push({ title: titleOf(report), outcome, ...(undefined === explain ? {} : { explain }) });
+         }
          // Updates that arrived while the call was decided are already queued; the outcome follows.
          slot.release();
          if (undefined !== id) { void sink.send(cards.outcome(id, outcome)); }

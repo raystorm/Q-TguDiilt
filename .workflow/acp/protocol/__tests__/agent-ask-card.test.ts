@@ -105,13 +105,14 @@ describe('the ask on its card', () => {
       expect(eventsOf(logger, 'governance_outcome')[0].data.reason).toBe('ask_failed');
    });
 
-   it('the request offers Allow and Reject', async () => {
+   it('the request offers Allow, Reject and Reject and ask why', async () => {
       const { cx } = await playScript([
          call({ id: 'c1', kind: 'edit', title: 'Edit a.ts' }), gate({ ...editReport, id: 'c1' }),
       ]);
       expect(requestsOf(cx)[0].params.options).toEqual([
          { kind: 'allow_once',  name: 'Allow',  optionId: 'allow'  },
          { kind: 'reject_once', name: 'Reject', optionId: 'reject' },
+         { kind: 'reject_once', name: 'Reject and ask why', optionId: 'explain' },
       ]);
    });
 

@@ -64,6 +64,19 @@ request showed (`Edit /path`, `Run: <command>`):
 A call that was not approved in an earlier turn, such as the work before the handoff, does not
 count. A call that was refused and then allowed in the same turn still stops it.
 
+A call you rejected with "Reject and ask why" is not one of these. The service sends the agent
+a follow-up and decides the step from that turn (see "Approvals" in `acp-jetbrains.md`). The
+step stops only when a call was not approved in another way, for example you pressed a plain
+Reject on the agent's second request, or a rule denied another call of the first turn. The
+files stay as they are.
+
+- **The request has no "Reject and ask why" button:** after three follow-ups in a row, the
+  requests of that run offer Allow and Reject only. The count starts again at your next prompt,
+  and at the first turn in which you did not use the button.
+- **No follow-up came:** it goes only after a turn that ended normally. Stop, an early end
+  (output limit, request limit or refusal), an error and a failed delivery send none, and the
+  step is dropped. A plain Reject sends none either.
+
 Run the command the line names. With the shipped rules a handoff turn asks several times,
 because every write to the engine's own files is a request: answer Allow to each. If a rule
 denies a call you want to allow, change the rule (see `acp-governance.md`). The
@@ -126,11 +139,11 @@ Run one workflow at a time in a project.
 
 ## Reading the log
 
-`.workflow/work/acp.log` holds one entry for each command the service sent and one for each
-stop:
+`.workflow/work/acp.log` holds one entry for each command the service sent, one for each stop
+and one for each call that asked you:
 
 ```text
-grep -E 'changeover_sent|loop_stopped|changeover_reply' .workflow/work/acp.log
+grep -E 'changeover_sent|loop_stopped|changeover_reply|governance_outcome' .workflow/work/acp.log
 ```
 
 - `changeover_sent`: `sessionId`, `from` (when the chat had a profile), `to`, `trigger`
@@ -148,6 +161,10 @@ grep -E 'changeover_sent|loop_stopped|changeover_reply' .workflow/work/acp.log
   `call_refused`, `handoff_not_written`, `message_not_written`, `handoff_in_trip`,
   `status_not_confirmed`, `handoff_not_complete`, `no_profile`, `abnormal_end`, `failed` and
   `cancelled`.
+- `governance_outcome`: how a call that asked ended: `sessionId`, `callId`, `action`,
+  `answeredBy` and sometimes `reason`. `reason: explain` marks a "Reject and ask why". The entry is
+  a Reject's plus that mark, so the number of `explain` entries is the number of times you pressed
+  the button. The follow-up it causes adds no `changeover_sent` entry and no profile hop.
 
 `changeover_sent` and `loop_stopped` hold no agent text. `changeover_reply` is the one entry that
 does, so read it before you share the log.

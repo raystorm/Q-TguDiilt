@@ -1,14 +1,15 @@
 /**
  * A tool call that was not approved, kept for the gate of the changeover: the title the service makes of
- * the call, and how the call ended. Nothing here reads the agent's own title.
+ * the call, and how the call ended. Nothing here reads the agent's own title. A call the user rejected
+ * with "Reject and ask why" is marked: it does not stop the step by itself.
  */
 import type { ToolCallReport } from '../../drivers/governed-driver.js';
 
 /** How a call ended without approval. `turn_ended` is a call reported after its turn had returned. */
 export type RefusedOutcome = 'denied' | 'rejected' | 'cancelled' | 'errored' | 'turn_ended';
 
-/** One call that was not approved: its title and how it ended. */
-export interface Refused { title: string; outcome: RefusedOutcome }
+/** One call that was not approved: its title and how it ended; `explain` when the user asked why. */
+export interface Refused { title: string; outcome: RefusedOutcome; explain?: true }
 
 const TITLE_MAX = 120;
 

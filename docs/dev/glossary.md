@@ -592,7 +592,17 @@ Refused Call
 returned).  
 Kept for the turn as a title and an outcome. The service makes the title from the call's kind
 and its first path or command, never from the agent's title. A Refused Call in an earlier turn
-does not count. It stops the handoff with `call_refused`.
+does not count. It stops the handoff with `call_refused`, except a call the user rejected with
+Reject and ask why: it is marked, and it asks for a Follow-Up Prompt instead of stopping.
+
+Follow-Up Prompt
+: The one prompt the Protocol Layer sends, in the same session, after a Turn in which the user
+answered an Ask with Reject and ask why.  
+The user types nothing. The service writes it: it names each rejected call once, by the title it
+makes of the call, and asks the agent to say exactly what it asked to do and why, then ask again.
+The Turn it starts is the follow-up turn. The next Changeover Step waits for it and is decided
+from its own result. The prompt is not a Changeover Step: it has no `Changeover:` line and is not
+a Profile Hop. At most 3 go in a row, and then the requests offer Allow and Reject only.
 
 Profile Hop
 : One change of profile made by Changeover Steps.  
@@ -635,7 +645,8 @@ Ask
 : A governance outcome that sends the decision to the user.  
 The user first sees the specifics (command, paths, diff, parameters),
 then one `Approval needed:` chat line, then the approval request.
-Anything but an explicit Allow is a deny.
+The request offers Allow, Reject and, in a Turn, Reject and ask why (a Reject that also asks the
+agent for a Follow-Up Prompt). Anything but an explicit Allow is a deny.
 The specifics appear on the call's Card. The title of the line and of the
 request is made by the service, never taken from the agent. So are the
 sentences that say why the call asks, one for each cause governance names.

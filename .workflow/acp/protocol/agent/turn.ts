@@ -43,14 +43,15 @@ export function createTurnRunner(
     * One turn: the notice, one `execute`, and the text the driver did not stream. Everything
     * it sends goes through the prompt's sink. Returns the ACP stop reason and the agent's text
     * of the turn, in order (not the notice, not the end line), and the calls that were not approved.
+    * `offerExplain` says whether the requests of this turn offer "Reject and ask why".
     * Once the driver has returned or thrown, what it still reports through this turn's callbacks is
     * ignored, except a tool call: that is denied and still joins `refused`, which is never copied.
     */
    async function runTurn(turn: {
       sessionId: string; record: SessionRecord; driver: Driver; command: string;
-      signal: AbortSignal; sink: UpdateSink; cx: ClientContext;
+      signal: AbortSignal; sink: UpdateSink; cx: ClientContext; offerExplain: boolean;
    }): Promise<{ stopReason: StopReason; text: string; refused: Refused[] }> {
-      const { sessionId, record, driver, command, signal, sink, cx } = turn;
+      const { sessionId, record, driver, command, signal, sink, cx, offerExplain } = turn;
       // Card state lives for this turn only.
       const cards = createCards(++turnSeq);
       const refused: Refused[] = [];
@@ -64,7 +65,7 @@ export function createTurnRunner(
          signal,
          model:      record.model,
          onToolCall: report => live
-            ? handleToolCall(sessionId, report, cx, signal, sink, cards, refused)
+            ? handleToolCall(sessionId, report, cx, signal, sink, cards, refused, offerExplain)
             : denyAfterTurn(sessionId, report, refused),
          onUpdate:   update => {
             if (!live) { return; }

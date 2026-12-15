@@ -20,6 +20,7 @@ import {
 import { SessionRecord } from '../session-store.js';
 import type { ClientContext } from './index.js';
 import type { Activation } from './activation.js';
+import { MAX_FOLLOW_UPS, followUpPrompt } from './follow-up.js';
 import { SideTrip, backLine, returnPrompt, sideTripLine } from './side-trip.js';
 import { textUpdate } from './turn.js';
 import type { TurnRunner } from './turn.js';
@@ -47,7 +48,12 @@ export function createLoop(
     * A turn in it that suggests nothing ends it when the profile's status file says it is complete:
     * the running session is released, the parked one is restored and sent the return prompt. A
     * prompt that holds both a handoff and a send stops. A cancel, an abnormal end or a failed
-    * delivery stops the loop too. A stop where the agent claimed a step the files do not show logs the
+    * delivery stops the loop too. After a turn in which the user rejected a call with "Reject and ask
+    * why", and before any step is decided, one follow-up prompt goes to the same session. The step waits
+    * and is decided from the follow-up turn's own result, and the calls the user asked to explain never
+    * stop it. At most `MAX_FOLLOW_UPS` go in a row, then the request does not offer the button; a
+    * cancel, an abnormal end or a failed delivery sends none. A stop where the agent claimed a step the
+    * files do not show logs the
     * first 300 characters of that turn's text, redacted. A suggested command, or the end of a side trip,
     * that the status file does not confirm shows one line that says why. The signal is read after
     * every wait. The trip is open while the
@@ -75,6 +81,11 @@ export function createLoop(
 
       // What the agent said in the last turn that ran, for the diagnostic of a stop.
       let said = '';
+
+      // The follow-ups sent in this run, and the refused calls of its turns, kept by reference so a call
+      // reported late still joins. A run ends at the first turn with no call the user asked to explain.
+      let followUps = 0;
+      const earlier: Refused[][] = [];
 
       /**
        * Ends the loop. For the stops of `REPLY_STOPS` it first logs what the agent said in the turn it
@@ -124,7 +135,9 @@ export function createLoop(
       };
 
       for (;;) {
-         const turn = await runTurn({ sessionId, record, driver, command, signal, sink, cx });
+         const turn = await runTurn({
+            sessionId, record, driver, command, signal, sink, cx, offerExplain: MAX_FOLLOW_UPS > followUps,
+         });
          said = turn.text;
          if ('cancelled' === turn.stopReason) { return stop('cancelled', 'cancelled'); }
          if ('end_turn' !== turn.stopReason) { return stop('abnormal_end', turn.stopReason); }
@@ -132,13 +145,30 @@ export function createLoop(
          if (signal.aborted) { return stop('cancelled', 'cancelled'); }
          if (state.deliveryFailed) { return stop('failed', 'end_turn'); }
 
+         // Ask the agent why, before anything else is decided. Nothing else changes: the step, its start
+         // time and the profile changes stay as they are.
+         const explained = turn.refused.filter(call => true === call.explain);
+         if (0 < explained.length) {
+            followUps += 1;
+            earlier.push(turn.refused);
+            command = followUpPrompt(explained.map(call => call.title));
+            if (!await sink.send(textUpdate(paragraph(command)))) { return stop('failed', 'end_turn'); }
+            if (signal.aborted) { return stop('cancelled', 'cancelled'); }
+            continue;
+         }
+         // The run is over. Its refused calls are read now, so a call reported late is in them, and the
+         // calls the user asked to explain are not.
+         const refused = [...earlier.flat(), ...turn.refused].filter(call => true !== call.explain);
+         earlier.length = 0;
+         followUps      = 0;
+
          if (both) { return stop('several_suggestions', 'end_turn'); }
          // A side trip is open while the main thread's session is parked.
          const trip = undefined !== record.parked;
          if (trip && 'handoff' === after) { return stop('handoff_in_trip', 'end_turn'); }
 
          if ('handoff' === after) {
-            if (0 < turn.refused.length) { return refusedStop('handoff', turn.refused); }
+            if (0 < refused.length) { return refusedStop('handoff', refused); }
             const file    = join(workDir, HANDOFF_PATH);
             const checked = checkHandoff({ file, startedAt, names: profileNames, expected: sentTo });
             if (!checked.ok) {
@@ -170,7 +200,7 @@ export function createLoop(
             sentTo  = undefined;
          }
          else if ('send' === after) {
-            if (0 < turn.refused.length) { return refusedStop('send', turn.refused); }
+            if (0 < refused.length) { return refusedStop('send', refused); }
             const file    = join(workDir, MESSAGE_PATH);
             const checked = checkHandoff({ file, startedAt, names: profileNames, expected: sentTo });
             if (!checked.ok) {

@@ -44,7 +44,7 @@ The Context Status block appears immediately after profile activation from a cha
 
 **Example Output:**
 
-```
+```markdown  
 === Context Status ===  
 Profile: Builder  
 WorkflowId: wf-some-task-title  

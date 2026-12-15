@@ -7,7 +7,7 @@ import { returnPrompt } from '../agent/side-trip.js';
 import {
    type Cx, type LogEntry, type LoopRig, type ScriptStep, WAYS, act, allow, asks, closesTrip, createCx,
    doctorFile, editReport, eventsOf, expectOpen, flush, handoffTurn, hopsOf, loopRig, loopRoutes, nextLine,
-   openChat, readReport, refusals, reject, runHandoff, runSend, scriptSideTrip, sendPrompt, sendTurn,
+   openChat, readReport, refusals, refusedLine, reject, runHandoff, runSend, scriptSideTrip, sendPrompt, sendTurn,
    startHandoff, startSend, stopsOf, suggests, suggestsSend, textsIn, wait,
 } from './agent.helpers.js';
 
@@ -27,15 +27,6 @@ const startChecks = (rig: LoopRig) => dataOf(rig, 'status_check').filter(data =>
 const DENY_EDITS: GovernanceRule[] = [{ kind: 'edit', action: 'deny' }];
 
 const TO_RECEIVE = ['as Enforcer go', '@send to=Doctor', '@receive'];
-
-/** The one line a stop shows when a call of the turn was not approved; `more` counts the other ones. */
-function refusedLine(turn: 'handoff' | 'send', title: string, outcome: string, target: string, more = 0)
-{
-   const [sent, retry] = 'handoff' === turn ? ['@start', '@handoff'] : ['@receive', '@send'];
-   const others = 0 === more ? '' : ` and ${more} more`;
-   return `\`${sent}\` was not sent: a call in the ${turn} turn was not approved: `
-      + `\`${title}\` (\`${outcome}\`)${others}. Run \`${retry} to=${target}\` again.`;
-}
 
 /** The refusal named `outcome` of the shared table. */
 const refusal = (outcome: string) => refusals.find(([name]) => outcome === name)![1];

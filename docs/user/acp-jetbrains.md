@@ -196,11 +196,15 @@ text, each as a **card**.
     judge (see "Missing information" in `acp-governance.md`). The card is
     marked failed.
   - `allowed by you` or `rejected by you`: your answer to an approval
-    request. A rejection marks the card failed.
+    request. A rejection marks the card failed. "Reject and ask why" ends
+    the card the same way as Reject.
   - `cancelled`: you stopped the turn, or the IDE cancelled the question.
   - `Approval process errored: request denied`: the question could not be
     asked or the answer was not understood, so the call was denied. The
     card is marked failed.
+- **After "Reject and ask why"**, when the turn ends normally, a paragraph
+  appears that you did not type. It is the service's follow-up to the agent,
+  and the agent's answer comes after it (see "Approvals").
 - **When the agent stops early**, the chat shows one line after the text
   and the turn ends. Your IDE shows it as ended for that reason, and you
   can send another prompt. If you stop a turn yourself, no line appears.
@@ -232,7 +236,9 @@ where noted. You then type the next command.
   approval request showed. The outcome is `denied` (a rule), `rejected`, `cancelled`, `errored`
   or `turn_ended`. If several calls were not approved, the line names the first and adds "and
   N more". A call that was not approved
-  earlier, in the work before the handoff, does not count. With the shipped rules every write
+  earlier, in the work before the handoff, does not count. A call you rejected with "Reject and
+  ask why" does not stop the step by itself: the service sends the agent a follow-up first and
+  decides the step after that turn (see "Approvals"). With the shipped rules every write
   to the engine's own files is a request (see `acp-governance.md`), so a handoff turn asks
   several times. Answer Allow to each, or the service does not send `@start`. Before
   `@receive` the same check gives "`@receive` was not sent: a call in the send turn was not
@@ -300,6 +306,8 @@ approving in this order:
    and paths, and carries the same reason and the same diff.
 
 Text the agent writes meanwhile follows the request.
+
+You answer with **Allow**, **Reject** or **Reject and ask why**. The last is described below.
 
 The title is made by the service from what governance checked, never from
 the agent's own title, so nothing the agent writes can pose as the action:
@@ -426,8 +434,42 @@ and a backtick in a command cannot end the code formatting early, so a
 command cannot start a second `Approval needed:` line. A long command
 wraps.
 
-**What IntelliJ shows.** For a file edit the dialog shows **Allow** and
-**Reject**, and IntelliJ can add a diff button when the request carries a
+**Reject and ask why.** A request in a turn has a third button, after Allow and Reject. It
+rejects the call as Reject does: nothing runs, and the card ends "rejected by you" and is marked
+failed. When the turn ends normally, the service then sends the agent one more prompt in the same
+chat. You type nothing. The prompt shows in the chat as a paragraph of its own, and the agent
+answers it. For one call it reads as follows (it is one paragraph, wrapped here):
+
+```text
+You asked for approval of `edit /repo/a.ts` and the user rejected it. Say exactly what you
+asked to do (the command, or the file and the change) and why, then ask again.
+```
+
+- **Who writes it.** The service, never the agent. It names the call as the "was not approved"
+  line does (see "When the service stops"): the call's kind, then its first file or its command,
+  cut at 120 characters. It asks for the action as well as the reason, because some requests
+  reach you with no file, diff or command shown.
+- **Several calls.** When you used the button on several calls of one turn, one prompt names each
+  call once, in the order they asked: "You asked for approval of `a`, `b` and `c`, and the user
+  rejected each of them. For each, say exactly what you asked to do (the command, or the file
+  and the change) and why, then ask again."
+- **The next step waits.** A handoff or a send, typed or suggested by the agent, and the end of a
+  side trip, all wait for the answer to the follow-up. The service decides from that turn's own
+  result, so a suggestion the agent made in the first turn does not carry over.
+- **A Reject in the follow-up turn.** If the agent asks again and you press a plain Reject, the
+  step stops with the usual line (see "When the service stops") and the files stay as they are.
+  Any other call of the first turn that was not approved still stops the step.
+- **A limit of 3.** At most 3 follow-ups go in a row. After the third, the requests of that run
+  offer Allow and Reject only. The count starts again at the first turn in which you did not use
+  the button, and at your next prompt.
+- **When none goes.** No follow-up goes after you stop the turn, after a turn that ended early
+  or failed, or when the chat could not be shown the turn's text. The step is dropped.
+- **A plain Reject sends nothing.** Only the third button sends a follow-up.
+- **It is not a change of profile.** The follow-up has no "Changeover:" line and adds no
+  `changeover_sent` entry to the log.
+
+**What IntelliJ shows.** For a file edit the dialog shows **Allow**, **Reject** and **Reject
+and ask why**, and IntelliJ can add a diff button when the request carries a
 diff. The `Approval needed:` line names the file and the path, and for an
 edit with a change to show it holds the diff too. IntelliJ draws the
 dialog at the call's card, above the line, so read the line below the
@@ -436,7 +478,9 @@ terminal box with the full command, and the line below it repeats the
 command. The dialog shows no reason, so read the sentences in the line
 below it, or at the top of the card. For an edit with no diff to show (a
 tool that gives none, or a file whose current text cannot be shown) it
-shows no diff.
+shows no diff. After a Reject, with or without "ask why", IntelliJ draws
+the card as the file name only. The service sends "rejected by you" in the
+card's title, but IntelliJ does not draw it (seen in a live check with Kiro).
 
 **The log.** The line, the title, the sentences, the names of the rules,
 the command, the paths, the diff and the text of any file the service read
@@ -445,6 +489,8 @@ before, which is a command cut short. The log holds the codes of the
 reasons, and no sentence (see "Logging" in the
 [governance guide](acp-governance.md)). A search of `acp.log` for
 `Approval needed` can still match a command that contained those words.
+"Reject and ask why" is logged as a Reject with one more field, `reason: explain`. The follow-up
+text and the name of the call in it are not logged.
 
 **What this does not prove.** The request shows what you are approving. It
 does not prove that only approved calls run: when a call runs with no
@@ -452,10 +498,10 @@ request, the service logs a `governance_unrequested` warning and cannot
 stop the call.
 
 There is no "always allow" option. This is by design: the service offers
-`allow_once` and `reject_once` only, so each approval applies to that
-one action only. To stop being asked for an action, configure a governance
-rule in `~/.jetbrains/acp.json` or the project's governance config to
-set that action to `allow`. See the [governance configuration guide](acp-governance.md)
+`allow_once` and `reject_once` only (Reject and "Reject and ask why" are both
+`reject_once`), so each approval applies to that one action only. To stop being asked for an
+action, configure a governance rule in `~/.jetbrains/acp.json` or the project's governance config
+to set that action to `allow`. See the [governance configuration guide](acp-governance.md)
 for how to set up rules.
 
 ## Stopping a turn
