@@ -17,6 +17,9 @@ thread semantics:
 ## From
 [Source Profile]
 
+## Origin
+[MESSAGE.md only: the profile that started the side trip]
+
 ## WorkflowId
 [wf-kebab-case-id]
 
@@ -40,11 +43,16 @@ for the receiving profile]
 | ---------------- | -------- | -------------------------------------------------- |
 | To               | Yes      | Target profile (machine-parseable routing)         |
 | From             | Yes      | Source profile that created the changeover         |
+| Origin           | Message  | Profile that started the side trip                 |
 | WorkflowId       | Yes      | Workflow identity (format: wf-[kebab-case])        |
 | Task             | Yes      | What the receiving profile needs to do             |
 | Context Capsule  | Yes      | Continuity container: background, decisions, state |
 | Artifacts        | Yes      | Files created, modified, or relevant to the task   |
 | Expected Outcome | Yes      | What the receiving profile should produce          |
+
+- `## Origin` is written in `MESSAGE.md` and not in `HANDOFF.md`. The first message of a side
+  trip names its sender. A message written by a profile activated by `@receive` copies
+  `## Origin` from the message it received, unchanged.
 
 ## Heading Convention
 

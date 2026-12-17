@@ -32,10 +32,7 @@ Trigger current profile to create HANDOFF.md for linear workflow progression.
 
 **Behavior:**
 - Current profile generates HANDOFF.md content
-- Shows summary of what's being passed
-- Requests user confirmation
-- Waits for approval
-- Writes HANDOFF.md after approval
+- Writes HANDOFF.md and verifies that it was written
 - Writes the profile's status file and removes the other completed status files of
   the workflow (see Status File in `docs/dev/glossary.md`)
 - Displays next command for user
@@ -46,9 +43,7 @@ User: "@handoff"
 Profile: "Created handoff to Builder with:
   - Test scenarios (27 scenarios)
   - Story requirements (schema, guards, wiring)
-  Should I proceed?"
-User: "Yes"
-Profile: "Handoff complete. Next command: Open new tab and type `@start' to run as Builder"
+  Handoff complete. Next command: Open new tab and type `@start` to run as Builder"
 ```
 
 ---
@@ -64,11 +59,11 @@ Trigger current profile to create MESSAGE.md for side trip work.
 
 **Behavior:**
 - Current profile generates MESSAGE.md content
-- Shows summary of what's being sent
-- Requests user confirmation
-- Waits for approval
-- Writes MESSAGE.md after approval
-- Writes the profile's status file (`waiting`)
+- Writes MESSAGE.md and verifies that it was written
+- Logs `message_sent`, and updates the profile's auto-suspend file when it has one
+- Writes the profile's status file (`sent`) as its last step
+- If a step fails, writes `waiting` instead and shows no **Next** line
+- Displays next command for user
 - Current profile remains active
 - User opens new tab for side trip
 
@@ -78,9 +73,7 @@ User: "@send PE"
 Retrospective: "Created message to PE with:
   - Rule draft for review
   - Integration instructions
-  Should I proceed?"
-User: "Yes"
-Retrospective: "Message complete. Open new tab and type `@receive' to run as PE"
+  Message complete. Open new tab and type `@receive` to run as PE"
 ```
 
 ---
@@ -107,12 +100,12 @@ Read HANDOFF.md and activate profile specified in "To:" field.
 User: "@start"
 
 ```markdown  
-=== Context Status ===  
-Profile: Builder  
-WorkflowId: wf-some-task-title  
-Rules Loaded: 12 files  
-Context: 42%  
-======================  
+# === Context Status ===  
+# Profile: Builder  
+# WorkflowId: wf-some-task-title  
+# Rules Loaded: 12 files  
+# Context: 42%  
+# ======================  
 ```
 
 Reading HANDOFF.md...
@@ -144,12 +137,12 @@ Read MESSAGE.md and activate profile specified in "To:" field.
 User: "@receive"
 
 ```markdown  
-=== Context Status ===  
-Profile: PromptEngineer  
-WorkflowId: wf-some-story-title  
-Rules Loaded: 10 files  
-Context: 38%  
-======================
+# === Context Status ===  
+# Profile: PromptEngineer  
+# WorkflowId: wf-some-story-title  
+# Rules Loaded: 10 files  
+# Context: 38%  
+# ======================
 ```
 
 Reading MESSAGE.md...
@@ -359,7 +352,6 @@ Architect: [Begins analysis]
 **Behavior:**
 - Creates HANDOFF.md with specified target profile
 - Useful when next profile is known
-- Still requires user confirmation
 
 ---
 
@@ -374,7 +366,6 @@ Architect: [Begins analysis]
 **Behavior:**
 - Creates MESSAGE.md with specified task
 - Clarifies intent of side trip
-- Still requires user confirmation
 
 ---
 
@@ -390,18 +381,6 @@ Architect: [Begins analysis]
 **Recommendation:**
 - Complete handoff before creating new one
 - Use @suspend if need to pause
-
----
-
-### Handoff Without Confirmation
-
-**Behavior:**
-- Profile MUST request confirmation
-- Profile MUST wait for approval
-- Profile MUST NOT write HANDOFF.md without approval
-
-**Violation:**
-- If profile writes HANDOFF.md without confirmation, user should correct
 
 ---
 
@@ -428,7 +407,6 @@ Architect: [Begins analysis]
 ### Linear Workflow (Handoff)
 ```
 Profile A: "@handoff"
-User confirms
 Profile A writes HANDOFF.md
 User opens new tab
 User: "@start"
@@ -441,7 +419,6 @@ Profile B continues work
 ### Parallel Workflow (Send/Receive)
 ```
 Profile A: "@send ProfileB"
-User confirms
 Profile A writes MESSAGE.md
 Profile A stays active
 User opens new tab
@@ -470,24 +447,7 @@ Profile A continues work
 
 ## Common Mistakes
 
-### Mistake 1: Using @handoff without confirmation
-**Wrong:**
-```
-Profile: "@handoff"
-[Profile writes HANDOFF.md immediately]
-```
-
-**Correct:**
-```
-User: "@handoff"
-Profile: "Created handoff to Builder. Should I proceed?"
-User: "Yes"
-Profile: [Writes HANDOFF.md]
-```
-
----
-
-### Mistake 2: Mentioning profile activates it
+### Mistake 1: Mentioning profile activates it
 **Wrong:**
 ```
 User: "I think @Builder should handle this"

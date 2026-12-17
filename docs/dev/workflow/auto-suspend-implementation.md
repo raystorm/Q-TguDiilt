@@ -139,7 +139,7 @@ Check `.amazonq/work/current/` for active artifacts (HANDOFF.md, MESSAGE.md, etc
 
 **Files Modified:** List of files changed during this workflow, extracted from file_modified and file_created events
 
-**Last Handoff:** Most recent handoff_sent or handoff_received event, shows workflow progression
+**Last Handoff:** Most recent handoff_sent, message_sent or handoff_received event, shows workflow progression
 
 **Validation Status:** Extracted from validation_passed or validation_failed events
 
@@ -170,8 +170,8 @@ if (event.eventType === "file_created") {
 ### Last Handoff Updates
 
 ```typescript
-// On handoff_sent event
-if (event.eventType === "handoff_sent") {
+// On handoff_sent or message_sent event
+if (event.eventType === "handoff_sent" || event.eventType === "message_sent") {
   keyContext.lastHandoff = `Sent to ${event.context.targetProfile}`;
 }
 

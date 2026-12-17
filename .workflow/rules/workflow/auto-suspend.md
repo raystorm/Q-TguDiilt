@@ -18,9 +18,9 @@
 4. Create initial auto-suspend file: `auto-[profile]-[subject]-[workflowId].md`
 5. Add entry to `.amazonq/suspended/INDEX.md` under "Auto-Suspend (Active)"
 
-### On Every `handoff_sent` Event (MANDATORY)
+### On Every `handoff_sent` or `message_sent` Event (MANDATORY)
 
-Auto-suspend MUST update on every `handoff_sent` event.
+Auto-suspend MUST update on every `handoff_sent` or `message_sent` event.
 
 1. Write updated content to temp file: `auto-[profile]-[subject]-[workflowId].tmp`
 2. Atomic rename temp to final: `.tmp` → `.md` (overwrites existing)

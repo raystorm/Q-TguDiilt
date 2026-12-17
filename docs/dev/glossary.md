@@ -237,12 +237,15 @@ Status File
 : A profile's own record of whether it is working, waiting for the user, ready to change
 over, or done.  
 One file per profile and workflow, `.amazonq/work/status/<profile>-<workflowId>.json`. It
-holds the profile, the workflowId, the status (`started`, `waiting`, `ready` or
+holds the profile, the workflowId, the status (`started`, `waiting`, `ready`, `sent` or
 `complete`) and, once the work is done, the next command (`handoff` or `send`) and its
 target profile. It sits in a Working Directory, so it is transient.  
 It is written so that a reader such as the ACP service need not decide from the chat text
 whether a profile is finished: the text prompts a look, the file confirms (see Status Check).
 It carries data only and no timestamp; how recent it is comes from its modification time.  
+`waiting` means only that the profile is blocked on the user. `sent` is the counterpart of
+`complete` for a send: the side trip message is written and every step of the send is done.  
+The sender is paused, not finished, so a `@handoff` leaves a `sent` file in place.  
 A `@handoff` removes the other `complete` files of the same workflow. The Retrospective
 cleanup removes the files of the closing workflow, and the feature cleanup removes all of
 them once every story is complete.  
@@ -270,12 +273,13 @@ or small corrective actions without disturbing the primary workflow's state or m
 Started with `@send` and begun with `@receive`. In the ACP service one runs at a time in the
 chat you are watching, moves by `@send`, and ends by returning to the Parked Session.
 
-Trip Starter
-: The profile whose `@send` wrote the first message of a Side Trip.  
-A profile begun by `@receive` reads it from the `Trip starter:` line of its message's Context
-Capsule, or from the message's `## From` when there is none. The last profile of the trip ends
-"Close this tab and return to [trip starter] tab". The ACP service does not read the line:
-it returns to the Parked Session.
+Origin
+: The profile whose `@send` wrote the first message of a Side Trip, and so the profile the
+trip returns to.  
+Every message carries it in its `## Origin` field: the first message of a trip names its
+sender, and a message written by a profile begun by `@receive` copies it unchanged. A handoff
+file has no such field. The last profile of the trip ends "Close this tab and return to
+[origin] tab". The ACP service does not read the field: it returns to the Parked Session.
 
 Escalation
 : A governed routing decision where a profile determines  

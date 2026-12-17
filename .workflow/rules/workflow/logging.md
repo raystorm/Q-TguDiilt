@@ -115,8 +115,9 @@ else {
 ### Re-activation
 
 A profile is re-activated when the log already holds a `profile_activated` event for this
-workflowId and this profile since the last `handoff_sent` whose `context.targetProfile` is this
-profile. A new chat opened from the same changeover file is one case.
+workflowId and this profile since the last `handoff_sent` or `message_sent` whose
+`context.targetProfile` is this profile. A new chat opened from the same changeover file is one
+case.
 
 - Log only `profile_activated`, with `reactivated: true` added to `context`.
 - Do NOT log `workflow_start`, even when the activation type is handoff.
@@ -180,6 +181,7 @@ profile. A new chat opened from the same changeover file is one case.
 - `validation_failed` - Enforcer found issues
 - `validation_passed` - Enforcer approved
 - `handoff_sent` - Work passed to another profile
+- `message_sent` - Side trip message written for another profile
 - `handoff_received` - Work received from another profile
 - `escalation` - Doctor escalated issue
 - `blocker` - Work blocked, needs resolution
@@ -187,13 +189,12 @@ profile. A new chat opened from the same changeover file is one case.
 - `context_resumed` - resumed context with `@resume`
 - `auto_suspend_failed` - Auto-suspend write failed
 
-#### handoff_sent Shape
+#### handoff_sent and message_sent Shape
 
-The `handoff_sent` event carries:
+The `handoff_sent` and `message_sent` events carry:
 - `actor` - the sending profile (canonical name)
 - `context.sourceProfile` - sending profile (canonical name)
 - `context.targetProfile` - receiving profile (canonical name)
-- `context.sideTrip: true` - only for sends (side trips); omitted for handoffs
 
 **Example for handoff:**
 ```json
@@ -208,16 +209,15 @@ The `handoff_sent` event carries:
 }
 ```
 
-**Example for send (side trip):**
+**Example for send (side trip), `message_sent`:**
 ```json
 {
   "type": "event",
-  "eventType": "handoff_sent",
+  "eventType": "message_sent",
   "actor": "Retrospective",
   "context": {
     "sourceProfile": "Retrospective",
-    "targetProfile": "PromptEngineer",
-    "sideTrip": true
+    "targetProfile": "PromptEngineer"
   }
 }
 ```
@@ -396,7 +396,7 @@ When logging `workflow_start`, set parentId as follows:
 
 ### Duplicate Event Prevention
 
-**Log `handoff_sent` once per `@handoff` turn.**
+**Log `handoff_sent` once per `@handoff` turn, and `message_sent` once per `@send` turn.**
 
 A retry after a stop logs it again.
 

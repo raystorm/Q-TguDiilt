@@ -49,12 +49,15 @@ do not repeat it.
 | Status   | Meaning                                            | `next` field                  |
 | -------- | -------------------------------------------------- | ----------------------------- |
 | started  | Activated and working                              | Omitted                       |
-| waiting  | Blocked on the user, or on a side trip             | Omitted                       |
+| waiting  | Blocked on the user                                | Omitted                       |
 | ready    | Work done, Changeover not created yet              | Present: `handoff` or `send`  |
+| sent     | Side trip message written and all its steps done   | Present: `send` to the target |
 | complete | Changeover created and all its steps done, or none | Kept from `ready`, or omitted |
 
 - In a `@handoff` turn, `complete` is the last write. Nothing
   is written after it.
+- In a `@send` turn, `sent` is the last write, made only after every step is done (see
+  `send-template.md`). Nothing is written after it. The sender keeps `sent` until its next write.
 - `next` omitted on `started` or `waiting`: no next step is known yet.
 - `next` omitted on `complete`: nothing follows, and the user closes the tab.
 - `ready` is written immediately before the completion message.
@@ -66,18 +69,19 @@ do not repeat it.
 | ------------------------------------------------------------- | -------------------------- |
 | Activation (`@as`, `@start`, `@receive`), before task work    | `started`; `next` omitted  |
 | Turn asks for review, confirmation, a decision or information | `waiting`; `next` omitted  |
-| `@send`: MESSAGE.md written and verified                      | `waiting`; `next` omitted  |
 | Work done, just before the completion message                 | `ready`; `next` present    |
 | `@handoff`: every step done (see `handoff.md`), last write    | `complete`; `next` kept    |
 | `@handoff`: a step failed or was refused                      | `waiting`; `next` omitted  |
+| `@send`: every step done (see `send-template.md`), last write | `sent`; `next` present     |
+| `@send`: a step failed or was refused                         | `waiting`; `next` omitted  |
 | Completion message is "close this tab"                        | `complete`; `next` omitted |
 
 ## Constraints
 
 - With `@as` and no task, the workflowId is unknown until the user's first message.
   Write `started` once it is resolved.
-- A changeover file that fails verification: for `@handoff`, write `waiting` with
-no `next` (see `handoff.md`); for `@send`, leave the status unchanged.
+- A changeover file that fails verification: write `waiting` with no `next`
+  (see `handoff.md` and `send-template.md`).
 - A status write that fails or is declined does not stop the work. Tell the user
   in one line and do not retry.
 
@@ -88,6 +92,6 @@ The Handoff Sweep is step 3 of the `@handoff` turn (see `handoff.md`):
 1. Read each other file in the folder whose name ends with `-<workflowId>.json`.
 2. Delete it **only** when its `status` is `complete`.
 3. Leave `ready` files untouched.
-4. Leave `started` and `waiting` files untouched.
+4. Leave `started`, `waiting` and `sent` files untouched.
 5. Leave unreadable files.
 6. Never touch files of other workflows.

@@ -135,8 +135,8 @@ if (event.eventType === "file_created") {
 
 **Last Handoff:**
 ```typescript
-// On handoff_sent event
-if (event.eventType === "handoff_sent") {
+// On handoff_sent or message_sent event
+if (event.eventType === "handoff_sent" || event.eventType === "message_sent") {
   keyContext.lastHandoff = `Sent to ${event.context.targetProfile}`;
 }
 

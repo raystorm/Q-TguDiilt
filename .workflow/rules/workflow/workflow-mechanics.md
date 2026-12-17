@@ -49,7 +49,7 @@ Immediately before this message, write the status file per
 ```
 [Profile] [Task] complete.  
 [Summary of results]  
-Close this tab and return to [trip starter] tab.  
+Close this tab and return to [origin] tab.  
 ```
 
 *The message MUST appear as one message, with no pause, no STOP, and no wait.*
@@ -141,17 +141,13 @@ exists by reading the exact path (step 2 of the `@handoff` order).
    - Follow the failure path (`waiting`, no **Next** line).
 4. Only after successful verification do the later steps
    (for `@handoff`, the order in `handoff.md`;
-    for `@send`, see the `@send` steps below).
+    for `@send`, the order in `send-template.md`).
 
 The retries are for a write that failed with an error. A call the user or a
 rule refused is not retried in the same turn.
 
-**For `@send` (parallel):**
-1. Write `.amazonq/work/current/MESSAGE.md` immediately.
-2. Verify it (Handoff Write Verification).
-3. Log `handoff_sent` with `context.sideTrip: true`.
-4. Write the status file: `waiting`, `next` omitted.
-5. Display the next user command (`@receive` in a new tab).
+**For `@send` (parallel):** follow the steps and the failure path of `send-template.md`.
+The status file write (`sent`) is the last write. A send has no clean-up and no sweep.
 
 ### Begin (Activating a Changeover)
 
@@ -173,14 +169,12 @@ and then perform any other profile activation triggers.
 
 See foundation/terms.md for a full definition of changeover file.
 
-```markdown  
-=== Context Status ===  
-Profile: [ProfileName]  
-WorkflowId: [workflowId]  
-Rules Loaded: [count] files  
-Context: [percentage]%  
-======================  
-```
+# === Context Status ===
+## Profile: [ProfileName]
+## WorkflowId: [workflowId]
+## Rules Loaded: [count] files
+## Context: [percentage]%
+# ======================
 
 **Fields:**
 - **Profile:** Name of activated profile
@@ -359,15 +353,13 @@ Profile A continues with results
 - Original profile paused
 - Returns to original profile after
 
-### Trip Starter
+### Origin
 
-- The trip starter is the profile whose `@send` wrote the first message of the side trip.
-- A profile activated by `@receive` takes the trip starter from the message it received: the
-  `Trip starter:` line of its Context Capsule, or, when it has none, its `## From`.
-- A message written by a profile activated by `@receive` MUST begin its Context Capsule with
-  `Trip starter: [profile]`.
+- The origin is the profile whose `@send` wrote the first message of the side trip.
+- A profile activated by `@receive` takes the origin from the `## Origin` of the message it
+  received.
 - A profile activated by `@receive` ends its completion with "Close this tab and return to
-  [trip starter] tab." when no next profile follows. When one follows, its `**Next**` line
+  [origin] tab." when no next profile follows. When one follows, its `**Next**` line
   names only `@send to=[next profile]`, never `@handoff`.
 
 ---

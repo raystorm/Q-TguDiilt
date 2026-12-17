@@ -1,11 +1,12 @@
 ---
 name: send-epr
-version: 1.1.0
+version: 1.2.0
 description: "Side trip version of `@epr`."
 arguments: [input]
 argument-hint: "[extra context]"
 ---
-Read `.workflow/prompts/send-template.md` for message structure.
+Read `.workflow/prompts/send-template.md` for the message structure, the steps and the
+failure path.
 
 Generate message content for Enforcer.
 
@@ -14,10 +15,6 @@ Use these values:
 - Task: Review current work for rule compliance.
   Does this follow all rules (formatting, architecture, testing)?
 - Additional context: {{input}}
-
-- Write MESSAGE.md to `.amazonq/work/current/MESSAGE.md`
-- Update the status file per Change invariant (`.workflow/rules/workflow/status-format.md`)
-- Display: "---\n**Next**: Open new tab and run `@receive`"
 
 Do not change your current profile.
 Stay as the profile you are.

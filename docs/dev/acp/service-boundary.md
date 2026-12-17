@@ -662,9 +662,10 @@ The trip is open while the record's `parked` slot is set; the steps keep nothing
   turn stops the prompt and keeps the trip open. A return turn that fails ends the prompt after
   the side session was released. Disconnect aborts the turn and closes every driver, so the
   parked session ends with the rest, and the store is emptied.
-- **Trip starter.** The rules have a message written inside a trip begin its Context Capsule
-  with `Trip starter: <profile>`, so the last profile ends "Close this tab and return to
-  [trip starter] tab". The service does not read that line; it returns to the parked session.
+- **Origin.** Every message written for a trip carries `## Origin`, the profile that started
+  the trip: the first message names its sender and a later message copies it. The last profile
+  ends "Close this tab and return to [origin] tab". The service does not read the field; it
+  returns to the parked session.
 
 The trip adds no log event. `changeover_sent` has the triggers `send` and `receive` (the start
 and each move) and `return`, and `status_check` says which check ran.

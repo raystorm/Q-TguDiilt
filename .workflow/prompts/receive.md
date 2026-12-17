@@ -1,6 +1,6 @@
 ---
 name: receive
-version: 1.1.0
+version: 1.1.1
 description: "Activate a profile from a message."
 ---
 # Profile Activation from Message — Stability-Anchored Version
@@ -71,7 +71,7 @@ When your work is complete, write the status file per
 
 **When no Changeover (side trip completion):**
 ```
-Close this tab and return to [trip starter] tab.
+Close this tab and return to [origin] tab.
 ```
 
-The trip starter is defined in `.workflow/rules/workflow/workflow-mechanics.md` (Trip Starter).
+The origin is defined in `.workflow/rules/workflow/workflow-mechanics.md` (Origin).

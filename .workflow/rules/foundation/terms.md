@@ -91,7 +91,7 @@ Workflow Artifact.
 : Shape: `workflow/changeover-format.md`.
 
 Status File
-: A profile's record of its own state: `started`, `waiting`, `ready` or `complete`.
+: A profile's record of its own state: `started`, `waiting`, `ready`, `sent` or `complete`.
 : `.amazonq/work/status/<profile>-<workflowId>.json`, in a Working Directory, so it is
 a Transient Workflow Artifact.
 : Shape: `workflow/status-format.md`.
@@ -105,6 +105,12 @@ Main Thread
 Side Trip
 : A temporary, isolated workflow branch used for exploration or corrective action
 without altering the Main Thread.
+
+Origin
+: The profile whose `@send` wrote the first message of a Side Trip, and so the profile the trip
+returns to.
+: A message written inside the trip names it in its `## Origin` field.
+: Shape: `workflow/changeover-format.md`. Rules: `workflow/workflow-mechanics.md`.
 
 Cycle
 : A single governed pass through the workflow profile sequence  

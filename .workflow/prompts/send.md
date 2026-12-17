@@ -1,11 +1,12 @@
 ---
 name: send
-version: 1.1.1
+version: 1.2.0
 description: "Create a side trip message for parallel or isolated work."
 arguments: [to, task]
 argument-hint: "[profile] [task]"
 ---
-Read `.workflow/prompts/send-template.md` for message structure.
+Read `.workflow/prompts/send-template.md` for the message structure, the steps and the
+failure path.
 
 Resolve `{{to}}` as a profile (canonical name or alias, ignoring case) first.
 
@@ -14,13 +15,6 @@ Generate message content for {{to}}.
 Use these values:
 - To: {{to}}
 - Task: {{task}}
-
-- Write MESSAGE.md to `.amazonq/work/current/MESSAGE.md`
-- Verify it as `Handoff Write Verification` in
-  `.workflow/rules/workflow/workflow-mechanics.md` says, before the status
-  file and the **Next** line
-- Update the status file per Change invariant (`.workflow/rules/workflow/status-format.md`)
-- Display: "---\n**Next**: Open new tab and run `@receive`"
 
 Do not change your current profile.
 Stay as the profile you are.
