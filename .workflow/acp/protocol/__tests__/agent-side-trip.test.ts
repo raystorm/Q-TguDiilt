@@ -9,7 +9,7 @@ import {
 } from '../workflow-command.js';
 import {
    type Cx, type LoopRig, type ScriptStep, act, closesTrip, createCx, createResolverStub, eventsOf, loopRig,
-   loopRoutes, openChat, readyFile, resolved, sendLine, sendPrompt, sendTurn, statusFile, suggestsSend,
+   loopRoutes, openChat, readyFile, resolved, sendLine, sendPrompt, sendTurn, sentFile, statusFile, suggestsSend,
    textsIn, throws,
 } from './agent.helpers.js';
 
@@ -69,7 +69,7 @@ describe('a side trip started from the main thread', () => {
       await sendPrompt(rig, await openChat(rig), 'as Enforcer go');
 
       expect(beta.released).toEqual(['doc-1']);
-      expect(at).toEqual([{ id: 'doc-1', commands: 3, checks: ['send', 'end'] }]);
+      expect(at).toEqual([{ id: 'doc-1', commands: 3, checks: ['send', 'receive', 'end'] }]);
       expect(beta.seen[3].options.sessionId).toBe('enf-1');
    });
 
@@ -134,6 +134,39 @@ describe('a side trip started from the main thread', () => {
          'Resumed.',
       ]);
    });
+
+   it('[H] the return shows one heading of its own, in its place, and no "Back to" line', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      scriptTrip(rig, [say('DOC-TEXT\n\n')]);
+
+      await sendPrompt(rig, await openChat(rig), 'as Enforcer go', cx);
+
+      const texts   = textsIn(cx);
+      const heading = '\n\n# Back with Enforcer\n\n';
+      const at      = texts.indexOf(heading);
+      expect(texts.filter(text => heading === text)).toHaveLength(1);
+      expect(texts.slice(at - 1, at + 2).map(text => text.trim())).toEqual([
+         `Changeover: sending \`${returnPrompt('Doctor')}\``, '# Back with Enforcer', 'Resumed.',
+      ]);
+      expect(texts.some(text => text.trim().startsWith('Back to'))).toBe(false);
+      expect(texts.filter(text => text.includes('Side trip: Doctor'))).toHaveLength(1);
+      expect(texts.findIndex(text => text.includes('Side trip: Doctor'))).toBeLessThan(at);
+   });
+
+   it('[H] the heading names the canonical profile, not the alias the chat opened with', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      const { alpha, beta } = rig.scripted;
+      alpha.script(suggestsSend(rig, 'PromptEngineer', 'Doctor'), { sessionId: 'pe-1' });
+      alpha.script(sendTurn(rig, 'PromptEngineer', 'Doctor'), { sessionId: 'pe-1' });
+      beta.script(closesTrip(rig, 'Doctor', 'PromptEngineer'), { sessionId: 'doc-1' });
+      alpha.script([say('Resumed.')], { sessionId: 'pe-1' });
+
+      await sendPrompt(rig, await openChat(rig), 'as PE go', cx);
+
+      expect(textsIn(cx)).toContain('\n\n# Back with PromptEngineer\n\n');
+   });
 });
 
 // ---------------------------------------------------------------- the prose only triggers the read
@@ -161,6 +194,7 @@ const UNCONFIRMED_SEND: Array<[string, string, (dir: string) => void]> = [
    ['a ready file for a handoff', 'mismatch',  dir => {
       sendReady(dir, { next: { command: 'handoff', to: 'Doctor' } });
    }],
+   ['a sent file for Doctor',     'not_ready', dir => { sentFile(dir, 'Enforcer', 'Doctor'); }],
 ];
 
 describe('a send is followed only when the status file confirms it', () => {
@@ -214,11 +248,11 @@ describe('a send is followed only when the status file confirms it', () => {
 
 // ---------------------------------------------------------------- the message file before the target starts
 
-/** The send turn: the message file as `arrange` leaves it, and the sender marked waiting. */
+/** The send turn: the message file as `arrange` leaves it, and the sender marked sent. */
 const sendTurnWith = (arrange: (rig: LoopRig, dir: string) => void, rig: LoopRig) => [
    act(() => {
       arrange(rig, dirOf());
-      sendReady(dirOf(), { status: 'waiting', next: undefined });
+      sentFile(dirOf(), 'Enforcer', 'Doctor');
    }),
    say('Message written.'),
 ];

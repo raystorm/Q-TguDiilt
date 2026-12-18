@@ -39,6 +39,11 @@ const REPLIED: Array<[string, string, (reply: string) => string, Run]> = [
    ['a message file that was not written', 'message_not_written', same, async (rig, said) => {
       await runSend(rig, 'typed', [say(said)]);
    }],
+   ['a send the status does not confirm', 'send_not_complete', same, async (rig, said) => {
+      await runSend(rig, 'typed', [
+         act(() => { rig.writeMessage('Doctor'); rig.writeSent('Enforcer', 'Planner'); }), say(said),
+      ]);
+   }],
    ['a suggested handoff the status does not confirm', 'status_not_confirmed', andSuggests,
       async (rig, said) => {
          rig.scripted.alpha.script([say(said)]);

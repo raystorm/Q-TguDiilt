@@ -119,7 +119,7 @@ describe('commands typed by the user', () => {
 
    const TYPED_SENDS = ['@send to=Doctor', '/send to=Doctor', 'please @SEND to=Doctor'];
 
-   it.each(TYPED_SENDS)('[H] "%s" starts a trip after the message check, with no status check', async text => {
+   it.each(TYPED_SENDS)('[H] "%s" starts a trip after the message check and the receive check', async text => {
       const rig = makeRig();
       const { beta } = rig.scripted;
       const sessionId = await afterFirstPrompt(rig);
@@ -130,7 +130,7 @@ describe('commands typed by the user', () => {
       await sendPrompt(rig, sessionId, text);
 
       expect(rig.commands).toEqual(['as Enforcer go', text, '@receive', returnPrompt('Doctor')]);
-      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['end']);
+      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['receive', 'end']);
       expect(beta.released).toEqual(['doc-1']);
    });
 
@@ -189,7 +189,7 @@ describe('commands typed by the user', () => {
       const writesMessage = [
          act(() => {
             rig.writeMessage('PromptEngineer');
-            doctorFile(rig, { status: 'waiting', next: undefined });
+            rig.writeSent('Doctor', 'PromptEngineer');
          }),
          say('Message written.'),
       ];

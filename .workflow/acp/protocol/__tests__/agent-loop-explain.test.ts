@@ -6,14 +6,15 @@ import { useTempDir } from '../../drivers/__tests__/catalog-fixtures.js';
 import type { ToolCallReport } from '../../drivers/governed-driver.js';
 import type { GovernanceRule } from '../../governance/types.js';
 import { stopLine } from '../agent/loop-stops.js';
-import { backLine, returnPrompt } from '../agent/side-trip.js';
+import { returnPrompt } from '../agent/side-trip.js';
 import { END_LINE } from '../turn-end.js';
 import { HANDOFF_PATH, STATUS_DIR } from '../workflow-command.js';
 import {
    type Cx, type LogEntry, type LoopRig, type ScriptStep, type Way, WAYS, act, asks, closesTrip, createCx,
    doctorFile, editReport, eventsOf, explain, expectOpen, handoffTurn, loopRig, loopRoutes, nextLine,
-   openChat, readyFile, refusedLine, reject, requestsOf, runHandoff, runSend, scriptSideTrip, sendLine,
-   sendPrompt, sendTurn, startHandoff, stopsOf, suggests, suggestsSend, textsIn, throws, wait,
+   notComplete, openChat, readyFile, refusedLine, reject, requestsOf, runHandoff, runSend, scriptSideTrip,
+   sendLine, sendPrompt, sendTurn, startHandoff, stopsOf, suggests, suggestsSend, textsIn, throws, wait,
+   waitingFile,
 } from './agent.helpers.js';
 
 const dirOf = useTempDir();
@@ -447,9 +448,9 @@ describe('a suggested step waits for the follow-up turn, and that turn decides i
          'no_suggestion', ['handoff', 'start'], undefined],
       ['a handoff, then nothing', handoff, said('Because.'), none, [], 'no_suggestion', [], undefined],
       ['a handoff, then a send', handoff, send, sendGoes, SEND_SENT,
-         'no_suggestion', ['send', 'end'], undefined],
+         'no_suggestion', ['send', 'receive', 'end'], undefined],
       ['a send, then the same send', send, send, sendGoes, SEND_SENT,
-         'no_suggestion', ['send', 'end'], undefined],
+         'no_suggestion', ['send', 'receive', 'end'], undefined],
       ['nothing, then a handoff', said('Done.'), handoff, handoffGoes, HANDOFF_SENT,
          'no_suggestion', ['handoff', 'start'], undefined],
       ['a handoff that is ready, then the same handoff that is not', handoff, notReady, none, [],
@@ -694,6 +695,23 @@ const sendRows = (way: Way): Row[] => {
          original: rig => [gate(editB), ...written(rig)], followUps: clean, answers: [explain, reject],
          reason: 'call_refused', last: refusedLine('send', 'edit /repo/b.ts', 'rejected', target),
       }),
+      row('the sent file is written in the follow-up turn', {
+         original: rig => [act(() => { rig.writeMessage('Doctor'); waitingFile(rig.workDir); }), say('Done.')],
+         followUps: rig => [[act(() => rig.writeSent('Enforcer', 'Doctor')), say('Because.')]], ...OK,
+      }),
+      row('the follow-up turn leaves the status waiting', {
+         original: written,
+         followUps: rig => [[act(() => waitingFile(rig.workDir)), say('Which file do you mean?')]],
+         reason: 'send_not_complete', last: notComplete('not_ready'),
+      }),
+      row('the follow-up turn leaves a sent file for Planner', {
+         original: written, followUps: rig => [[act(() => rig.writeSent('Enforcer', 'Planner')), say('Because.')]],
+         reason: 'send_not_complete', last: notComplete('mismatch'),
+      }),
+      row('the message is written, and no status', {
+         original: rig => [act(() => rig.writeMessage('Doctor')), say('Done.')], followUps: clean,
+         reason: 'send_not_complete', last: notComplete('sent' === way ? 'not_ready' : 'missing'),
+      }),
    ];
 };
 
@@ -727,13 +745,74 @@ describe.each(WAYS)('a %s send whose turn has a call answered "Reject and ask wh
       expect(rig.commands.slice(-2)).toEqual(['@receive', returnPrompt('Doctor')]);
    });
 
-   it('[H] a send typed inside a side trip waits, then the receive releases the trip\'s session', async () => {
+   it('[H] the status is read once, after the follow-up turn', async () => {
+      const rig = makeRig();
+      const original = [
+         gate(editReport), act(() => { rig.writeMessage('Doctor'); waitingFile(rig.workDir); }), say('Done.'),
+      ];
+
+      await runSend(rig, way, original, explaining(), () => {
+         const written = [act(() => rig.writeSent('Enforcer', 'Doctor')), say('Because.')];
+         rig.scripted.beta.script(written, { sessionId: 'enf-1' });
+         finishTrip(rig);
+      });
+
+      const checks = logged(rig, 'status_check').filter(data => 'receive' === data.check);
+      expect(checks).toMatchObject([{ outcome: 'confirmed' }]);
+      expect(rig.commands).toEqual([...SEND_BASE, followUp(), '@receive', returnPrompt('Doctor')]);
+   });
+
+   it('[H] the stop shows the text of the follow-up turn, and logs it', async () => {
+      const rig  = makeRig();
+      const cx   = explaining();
+      const line = notComplete('not_ready');
+
+      const original = [gate(editReport), ...sendTurn(rig, 'Enforcer', 'Doctor')];
+
+      const { sessionId } = await runSend(rig, way, original, cx, () => {
+         const question = [act(() => waitingFile(rig.workDir)), say('Which file do you mean?')];
+         rig.scripted.beta.script(question, { sessionId: 'enf-1' });
+      });
+
+      expect(logged(rig, 'changeover_reply')).toEqual([
+         { sessionId, reason: 'send_not_complete', excerpt: 'Which file do you mean?' },
+      ]);
+      const chat = chatOf(cx);
+      expect(chat.filter(text => text === line)).toHaveLength(1);
+      expect(chat.indexOf('Which file do you mean?')).toBeLessThan(chat.indexOf(line!));
+   });
+
+   it('[H] a send typed inside a side trip decides from the sent file of the follow-up turn', async () => {
       const rig = makeRig();
       const writes = [
          gate(editReport),
          act(() => {
             rig.writeMessage('PromptEngineer');
             doctorFile(rig, { status: 'waiting', next: undefined });
+         }),
+         say('Message written.'),
+      ];
+      const sends = [act(() => rig.writeSent('Doctor', 'PromptEngineer')), say('Because.')];
+      scriptSideTrip(rig, [asks(rig), writes, sends]);
+      rig.scripted.alpha.script([say('Done.')]);
+      const sessionId = await openChat(rig);
+      await sendPrompt(rig, sessionId, 'as Enforcer go');
+
+      await sendPrompt(rig, sessionId, '@send to=PromptEngineer', explaining());
+
+      expect(rig.commands).toEqual([...TO_RECEIVE, '@send to=PromptEngineer', followUp(), '@receive']);
+      expect(rig.scripted.beta.released).toEqual(['doc-1']);
+      const receives = logged(rig, 'status_check').filter(data => 'receive' === data.check);
+      expect(receives.at(-1)).toMatchObject({ profile: 'Doctor', outcome: 'confirmed' });
+   });
+
+   it('[H] a send typed inside a side trip waits, then the receive releases the trip\'s session', async () => {
+      const rig = makeRig();
+      const writes = [
+         gate(editReport),
+         act(() => {
+            rig.writeMessage('PromptEngineer');
+            rig.writeSent('Doctor', 'PromptEngineer');
          }),
          say('Message written.'),
       ];
@@ -769,14 +848,15 @@ describe('the end of a side trip waits for the follow-up turn', () => {
    ];
    const ROWS: TripRow[] = [
       ['the trip ends when the status is complete', () => [say('Because.')], () => [],
-         [returnPrompt('Doctor')], 'no_suggestion', ['send', 'end'], backLine('Enforcer')],
+         [returnPrompt('Doctor')], 'no_suggestion', ['send', 'receive', 'end'], '# Back with Enforcer'],
       ['the follow-up turn leaves the status waiting', waiting, () => [],
-         [], 'status_not_confirmed', ['send', 'end'],
+         [], 'status_not_confirmed', ['send', 'receive', 'end'],
          stopLine('status_not_confirmed', undefined, true, { from: 'Doctor', outcome: 'not_ready' })],
       ['the follow-up turn suggests a send', toSend, rig => [sendTurn(rig, 'Doctor', 'PromptEngineer')],
-         ['@send to=PromptEngineer', '@receive'], 'status_not_confirmed', ['send', 'send', 'end'], undefined],
+         ['@send to=PromptEngineer', '@receive'], 'status_not_confirmed',
+         ['send', 'receive', 'send', 'receive', 'end'], undefined],
       ['the follow-up turn suggests a handoff', () => [say(nextLine('Planner'))], () => [],
-         [], 'handoff_in_trip', ['send'], stopLine('handoff_in_trip', undefined, true)],
+         [], 'handoff_in_trip', ['send', 'receive'], stopLine('handoff_in_trip', undefined, true)],
    ];
 
    it.each(ROWS)('[H] %s', async (_label, followUpTurn, after, sent, reason, reads, line) => {
@@ -920,6 +1000,12 @@ describe('a turn that ends badly drops the pending step, with no follow-up', () 
          refuseDelivery(cx, 'Close this tab');
          scriptSideTrip(rig, [[gate(editReport), ...closesTrip(rig, 'Doctor', 'Enforcer')]]);
          await sendPrompt(rig, await openChat(rig), 'as Enforcer go', cx);
+      }],
+      ['the return line of a side trip, an update cannot be delivered', 'failed', TO_RECEIVE, async (rig, cx) => {
+         refuseDelivery(cx, 'Changeover: sending `The side trip');
+         scriptSideTrip(rig, [closesTrip(rig, 'Doctor', 'Enforcer')]);
+         await sendPrompt(rig, await openChat(rig), 'as Enforcer go', cx);
+         expect(textsIn(cx).some(text => text.includes('# Back'))).toBe(false);
       }],
    ];
 

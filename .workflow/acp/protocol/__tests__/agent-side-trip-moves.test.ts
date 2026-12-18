@@ -65,7 +65,8 @@ describe('moves inside a side trip', () => {
          command: returnPrompt('PromptEngineer'), options: { sessionId: 'enf-1' },
       });
       expect(dataOf(rig, 'status_check').map(data => [data.check, data.profile])).toEqual([
-         ['send', 'Enforcer'], ['send', 'Doctor'], ['send', 'PromptEngineer'], ['end', 'PromptEngineer'],
+         ['send', 'Enforcer'], ['receive', 'Enforcer'], ['send', 'Doctor'], ['receive', 'Doctor'],
+         ['send', 'PromptEngineer'], ['receive', 'PromptEngineer'], ['end', 'PromptEngineer'],
       ]);
    });
 
@@ -111,6 +112,20 @@ describe('moves inside a side trip', () => {
          sent('PromptEngineer', 'Enforcer',       'return',  4),
       ]);
       expect(dataOf(rig, 'loop_stopped')).toEqual([{ sessionId, reason: 'no_suggestion', profileHop: 4 }]);
+   });
+
+   it('[H] the chat shows one heading at the return, for the main profile', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      play(rig, loopRoutes, chain(rig));
+
+      await sendPrompt(rig, await openChat(rig), 'as Enforcer go', cx);
+
+      const texts = textsIn(cx);
+      expect(texts.filter(text => text.includes('# Back'))).toEqual(['\n\n# Back with Enforcer\n\n']);
+      expect(texts.filter(text => text.includes('Side trip:')).map(text => text.trim())).toEqual([
+         'Side trip: Doctor', 'Side trip: PromptEngineer', 'Side trip: PromptEngineer',
+      ]);
    });
 
    it('[H] a sender whose file names another target stops the chain there', async () => {
@@ -177,7 +192,7 @@ describe('a side trip moves only by a send', () => {
       expect(rig.commands).toEqual(CHAIN_COMMANDS.slice(0, 3));
       expect(dataOf(rig, 'loop_stopped')).toMatchObject([{ reason: 'handoff_in_trip' }]);
       expect(trimmed(cx).at(-1)).toContain('@send to=');
-      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['send']);
+      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['send', 'receive']);
       expect(rig.scripted.beta.released).toEqual([]);
       expect(record?.driverSessionId).toBe('doc-1');
       expect(record?.parked?.driverSessionId).toBe('enf-1');
@@ -205,7 +220,7 @@ describe('a side trip moves only by a send', () => {
 
       const record = rig.sessionStore.get(sessionId);
       expect(dataOf(rig, 'loop_stopped')).toMatchObject([{ reason, ...(undefined === word ? {} : { word }) }]);
-      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['send']);
+      expect(dataOf(rig, 'status_check').map(data => data.check)).toEqual(['send', 'receive']);
       expect(rig.commands).toEqual(CHAIN_COMMANDS.slice(0, 3));
       expect(rig.scripted.beta.released).toEqual([]);
       expect(record?.driverSessionId).toBe('doc-1');

@@ -6,7 +6,7 @@ import type { GovernanceRule } from '../../governance/types.js';
 import { returnPrompt } from '../agent/side-trip.js';
 import {
    type Cx, type LogEntry, type LoopRig, type ScriptStep, WAYS, act, allow, asks, closesTrip, createCx,
-   doctorFile, editReport, eventsOf, expectOpen, flush, handoffTurn, hopsOf, loopRig, loopRoutes, nextLine,
+   editReport, eventsOf, expectOpen, flush, handoffTurn, hopsOf, loopRig, loopRoutes, nextLine,
    openChat, readReport, refusals, refusedLine, reject, runHandoff, runSend, scriptSideTrip, sendPrompt, sendTurn,
    startHandoff, startSend, stopsOf, suggests, suggestsSend, textsIn, wait,
 } from './agent.helpers.js';
@@ -472,7 +472,7 @@ describe('a call that was not approved around a send', () => {
          gate(editReport),
          act(() => {
             rig.writeMessage('PromptEngineer');
-            doctorFile(rig, { status: 'waiting', next: undefined });
+            rig.writeSent('Doctor', 'PromptEngineer');
          }),
          say('Message written.'),
       ];

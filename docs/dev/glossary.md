@@ -571,24 +571,28 @@ Status Check
 the Status Files of the session's profile and goes on only when exactly one fresh file says
 `ready` and names that command and the profile the Completion Block named. Before `@start` it
 reads them again and goes on only when exactly one fresh file says `complete` and names a handoff
-to the profile the handoff file names; a chat with no profile stops there without a read. The
-check that ran is logged as `check`: `handoff`, `send`, `start` or `end` (see End Check).  
+to the profile the handoff file names; a chat with no profile stops there without a read. Before
+`@receive` it does the same for a file that says `sent` and names a send to the profile the
+message file names (see Receive Check). The check that ran is logged as `check`: `handoff`,
+`send`, `start`, `receive` or `end` (see End Check).  
 The Completion Block prompts the read; the file confirms. The result is one of seven outcomes,
 decided in this order: `missing`, `stale`, `ambiguous`, `invalid`, `not_ready`, `mismatch`,
 `confirmed`. Only `confirmed` goes on; any other ends the steps with the stop reason
 `status_not_confirmed`, one chat line and a `status_check` log entry (for `start`: the stop
-reason `handoff_not_complete` and one chat line). Fresh means modified at or after the start of
-the turn. The check only reads. A typed handoff takes the `start` check; a typed send takes none.
+reason `handoff_not_complete`, and for `receive` `send_not_complete`, each with one chat line).
+Fresh means modified at or after the start of the turn. The check only reads. A typed handoff
+takes the `start` check, and a typed send takes the `receive` check.
 
 Changeover Gate
 : The checks the Protocol Layer makes after a handoff turn before it sends `@start`, and after
 a send turn before it sends `@receive`.  
 After a handoff turn, in this order, the first failure deciding: no Refused Call in the turn;
 the handoff file written for the target; the chat has a profile; the Status Check `start`
-confirms. After a send turn: no Refused Call, then the message file. The Protocol Layer never
-reads `workflow.log`: the profile's clean-up, log line and auto-suspend update are attested only
-by its `complete` Status File. A stop shows one chat line: what was not sent, why, and the
-command to type.
+confirms. After a send turn, in the same order: no Refused Call; the message file written for the
+target; the chat has a profile; the Receive Check confirms. The Protocol Layer never reads
+`workflow.log`: the profile's clean-up, log line and auto-suspend update are attested only by its
+`complete` Status File after a handoff, and its `sent` Status File after a send. A stop shows one
+chat line: what was not sent, why, and the command to type.
 
 Refused Call
 : A Tool Call of a handoff turn or send turn that was not approved: `denied` by a rule,
@@ -625,7 +629,19 @@ Return Prompt
 : The one fixed prompt the Protocol Layer sends the Parked Session when a Side Trip ends.  
 It names the last profile of the trip and carries no result: the results are in the files the
 trip changed and in the workflow log. It holds no `@` or `/` word and does not begin with `as`,
-so it is never taken for a command.
+so it is never taken for a command. The service shows the heading `# Back with <Profile>` as a
+paragraph of its own after the prompt's `Changeover:` line, naming the canonical profile of the
+restored session. No other line says the same.
+
+Receive Check
+: The Status Check, with `check: receive`, that confirms the profile that wrote a Side Trip
+message has finished the send.  
+It runs after a send turn, once the message file passes, for the profile of the chat; a chat with
+no profile stops with `no_profile` and nothing is read. It confirms only exactly one fresh Status
+File whose `status` is exactly `sent` and whose `next` is a send to the profile the message file
+names. Any other status, `waiting` included, is `not_ready`: a profile that stopped to ask the
+user never confirms a send. A failed check stops the process with `send_not_complete` and the
+Side Trip does not start or move.
 
 End Check
 : The Status Check, with `check: end`, that confirms the profile of a Side Trip is done.  

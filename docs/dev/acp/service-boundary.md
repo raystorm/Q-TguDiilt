@@ -400,7 +400,8 @@ After each turn:
   cannot be resolved keeps the old session. Inside a side trip a handoff stops with
   `handoff_in_trip` and nothing is checked (see "Side trips").
 - If the last command was a send (typed, found by `detectSend`, or sent by the service), the
-  refused-call check and then `checkHandoff` on `MESSAGE_PATH` run, then
+  gate runs (see "The gate before `@start` and `@receive`"): the refused-call check, then
+  `checkHandoff` on `MESSAGE_PATH`, then the profile check and the `receive` status check. Then
   `applyActivation(record, '@receive', ...)` starts the target in a fresh session (see "Side
   trips").
 - Otherwise `parseCompletionBlock` reads the turn's text. One distinct known handoff target, or
@@ -442,27 +443,28 @@ status files in `STATUS_DIR` (`.amazonq/work/status`, a constant, under
 `workDir`). The prose of the turn only triggers the read; the file confirms. A file never causes
 a handoff by itself. The profiles write the files, named `<profile>-<workflowId>.json`; the
 service only reads, and never writes, renames or deletes in the folder. `checkStatus` takes the
-command it checks, `handoff`, `send`, `start` or `end`, and `expected`, the profile the block
-named, or for `start` the one the handoff file names (`end` ignores it). `handoff` and `send`
-confirm a suggestion; `start` confirms that the sending profile finished the whole handoff;
-`end` confirms that the profile of a side trip is done. The check for a suggestion runs only
+command it checks, `handoff`, `send`, `start`, `receive` or `end`, and `expected`, the profile the
+block named, or for `start` and `receive` the one the changeover file names (`end` ignores it).
+`handoff` and `send` confirm a suggestion; `start` confirms that the sending profile finished
+the whole handoff; `receive` confirms that the sending profile finished the whole send; `end`
+confirms that the profile of a side trip is done. The check for a suggestion runs only
 when the completion block names one known target, or, inside a side trip, when it suggests
 nothing, and not before any other stop. After a handoff turn, sent or typed, once the handoff
-file passes, the `start` check runs for the profile of the chat; a chat with no profile stops
-with `no_profile` and nothing is read. A send turn, sent or typed, takes no status check. It is
-synchronous and never throws.
+file passes, the `start` check runs for the profile of the chat. After a send turn, sent or
+typed, once the message file passes, the `receive` check runs for it the same way. A chat with no
+profile stops with `no_profile` and nothing is read. The check is synchronous and never throws.
 
 The first step that applies decides the outcome:
 
-| Outcome     | When                                                                             |
-| ----------- | -------------------------------------------------------------------------------- |
-| `missing`   | No folder, no file of this profile, or the chat has no profile (nothing is read) |
-| `stale`     | Files of this profile exist, but none was modified since the turn started        |
-| `ambiguous` | More than one file of this profile was modified since the turn started           |
-| `invalid`   | The one fresh file is too large, unreadable, or not what the format allows       |
-| `not_ready` | `status` is not `ready` (for `start` and `end`: not `complete`)                  |
-| `mismatch`  | `next.command` or `next.to` is not what was checked (for `end`: any `next`)      |
-| `confirmed` | None of the above                                                                |
+| Outcome     | When                                                                                       |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| `missing`   | No folder, no file of this profile, or the chat has no profile (nothing is read)           |
+| `stale`     | Files of this profile exist, but none was modified since the turn started                  |
+| `ambiguous` | More than one file of this profile was modified since the turn started                     |
+| `invalid`   | The one fresh file is too large, unreadable, or not what the format allows                 |
+| `not_ready` | `status` is not `ready` (for `start` and `end`: not `complete`; for `receive`: not `sent`) |
+| `mismatch`  | `next.command` or `next.to` is not what was checked (for `end`: any `next`)                |
+| `confirmed` | None of the above                                                                          |
 
 - **Which files count.** Names that start with `<profile>-` and end with `.json`, compared as
   written, case included. `<profile>` is the canonical name of the chat's profile. Everything
@@ -478,13 +480,18 @@ The first step that applies decides the outcome:
 - **What is read.** At most `STATUS_MAX_BYTES` (16384) bytes; a larger file is `invalid`. Only
   `schema` (must be `1`), `profile` (must be the chat's profile), `status`, `next.command` and
   `next.to`. Other fields, including `workflowId`, are not read. No value is run or used as a
-  path. A `ready` file (for `start`, a `complete` file) needs a `next.command` and a `next.to`
-  that are non-empty strings, or it is `invalid`.
+  path. A `ready` file (for `start`, a `complete` file; for `receive`, a `sent` file) needs a
+  `next.command` and a `next.to` that are non-empty strings, or it is `invalid`.
 - **What confirms.** For a `handoff`: `status` exactly `ready`, `next.command` exactly `handoff`,
   and `next.to` resolving through the profile names to the target the block named, so an alias
   confirms. For a `start`: `status` exactly `complete`, `next.command` exactly `handoff`, and
-  `next.to` resolving to the target the handoff file names. A `complete` file never confirms a
-  `handoff` or a `send`, even with `next` kept, and a `ready` file never confirms a `start`.
+  `next.to` resolving to the target the handoff file names. For a `receive`: `status` exactly
+  `sent`, `next.command` exactly `send`, and `next.to` resolving to the target the message file
+  names. Only the word `sent` confirms a send: `waiting`, `ready`, `started` and `complete` are
+  `not_ready` whatever `next` holds, and so are `Sent`, `SENT` and a `sent` with a space around
+  it. A `complete` file never confirms a `handoff` or a `send`, even with `next` kept, and a
+  `ready` file never confirms a `start` or a `receive`. A `sent` file never confirms a
+  `handoff`, `send`, `start` or `end`.
 - **Read errors.** A folder or file that is not there is `missing` and silent. Any other error
   gives `failureCode`, the error's `code` (`ENOTDIR`, `EISDIR`, `EACCES`, or `UNKNOWN`): `missing`
   for the folder, `invalid` for a listed file.
@@ -492,7 +499,8 @@ The first step that applies decides the outcome:
 A result other than `confirmed` ends the steps. For a `handoff`, `send` or `end` check the stop
 reason is `status_not_confirmed`, and the chat shows one line (see "Stop reasons"). For a `start`
 check it is `handoff_not_complete`, and one chat line says what was not sent, why (the outcome
-word) and the command to type, `@handoff to=<Target>`.
+word) and the command to type, `@handoff to=<Target>`. For a `receive` check it is
+`send_not_complete`, with the same three parts and the command `@send to=<Target>`.
 
 | Event                | Level | Fields                                     |
 | -------------------- | ----- | ------------------------------------------ |
@@ -500,15 +508,15 @@ word) and the command to type, `@handoff to=<Target>`.
 | `status_read_failed` | warn  | `sessionId`, `code`                        |
 
 `status_check` is logged once per check, with `profile` left out when the chat has none.
-`check` is `handoff`, `send`, `start` or `end`. A chat with no profile makes no `start` check
-and logs no `status_check` for it.
+`check` is `handoff`, `send`, `start`, `receive` or `end`. A chat with no profile makes no
+`start` or `receive` check and logs no `status_check` for it.
 `status_read_failed` comes first when `failureCode` is set, at most once per check. Neither
 holds agent text or anything from a status file: no value, path or error message, only the
 session id, the profile, the check, the outcome and the error code.
 
-**The gate before `@start` and `@receive`.** After a handoff turn, sent or typed, three checks
-run in this order, and the first failure decides. After a send turn, sent or typed, only the
-first check and the message-file check run. The send takes no status check.
+**The gate before `@start` and `@receive`.** After a handoff turn or a send turn, sent or typed,
+three checks run in this order, and the first failure decides. A stop at any of them comes
+before `applyActivation`, so it parks nothing, releases nothing and resolves no profile.
 
 1. No tool call of the turn was refused. `runTurn` returns the turn's `refused` list, one
    `{ title, outcome }` per call, with `explain: true` on a call the user answered "Reject and ask
@@ -523,9 +531,11 @@ first check and the message-file check run. The send takes no status check.
    file and needs no profile. Stop reason `call_refused`.
 2. The changeover file was written for this turn and names the target (`checkHandoff`). Stop
    reasons `handoff_not_written` and `message_not_written`, or `unknown_profile`.
-3. For a handoff only: the chat has a profile (`no_profile` otherwise, and nothing is read),
-   and the sender's status file says `complete` for the target (the `start` status check).
-   Stop reason `handoff_not_complete`.
+3. The chat has a profile (`no_profile` otherwise, and nothing is read), and the sender's status
+   file says what the command needs. For a handoff: `complete` for the target (the `start`
+   status check), stop reason `handoff_not_complete`. For a send: `sent` for the target (the
+   `receive` status check), stop reason `send_not_complete`. The target is what the changeover
+   file names, also for a typed command.
 
 The title of a refused call is made by the service (`titleOf`): the kind,
 then the first path or the command, with backticks removed and line breaks turned into spaces,
@@ -539,10 +549,17 @@ refused leaves `waiting` with no `next`, or no new status at all. Both stop `@st
 profile's text says. A refused call among those steps is caught by the first check. A step that
 is skipped silently is not caught.
 
+A send is attested the same way: `sent` is the profile's last write, made after the message
+file, its log line and its auto-suspend update. A step that failed or was refused leaves
+`waiting` with no `next`, or no new status at all, and `@receive` is not sent
+(`send_not_complete`, with `not_ready`, `stale` or `missing`), whatever the profile's text says.
+A profile that stopped to ask the user also leaves `waiting`, so a question never opens a trip.
+
 **Stop reasons.** One vocabulary in code, chat and log: `no_suggestion`, `several_suggestions`,
 `no_target`, `unknown_profile`, `call_refused`, `handoff_not_written`, `message_not_written`,
-`handoff_in_trip`, `status_not_confirmed`, `handoff_not_complete`, `no_profile`, `abnormal_end`,
-`failed`, `cancelled`. The first four come from the completion block.
+`handoff_in_trip`, `status_not_confirmed`, `handoff_not_complete`, `send_not_complete`,
+`no_profile`, `abnormal_end`, `failed`, `cancelled`. The first four come from the completion
+block.
 
 - Every stop except `no_suggestion`, `cancelled` and a failed delivery sends one chat line. The
   unknown name is shown as the agent wrote it, cut at 64 characters. A stop before `@start` or
@@ -559,9 +576,14 @@ is skipped silently is not caught.
   - `message_not_written`: "`@receive` was not sent: the message file was not written for this
     turn, or it names a different profile (<path>). Run `@send to=<Target>` again."
   - `no_profile`: "`@start` was not sent: this chat has no profile, so no status file can be
-    checked. Enter `@as <Profile>`, then run `@handoff to=<Target>` again."
+    checked. Enter `@as <Profile>`, then run `@handoff to=<Target>` again." After a send turn the
+    line is: "`@receive` was not sent: this chat has no profile, so no status file can be
+    checked. Enter `@as <Profile>`, then run `@send to=<Target>` again." The turn picks the line.
   - `handoff_not_complete`: "`@start` was not sent: the <Profile> status file does not say
     `complete` for <Target> (<outcome>). Run `@handoff to=<Target>` again."
+  - `send_not_complete`: "`@receive` was not sent: the <Profile> status file does not say `sent`
+    for <Target> (<outcome>). Run `@send to=<Target>` again." The target is the profile the
+    message file names, also for a typed send.
   - `status_not_confirmed`, a suggested command: "`<Command>` was not sent: the <Profile>
     status file does not say `ready` for it (<outcome>). Type `<Command>` to go on."
   - `status_not_confirmed`, the end of a side trip: "The side trip did not end: the <Profile>
@@ -586,8 +608,9 @@ are hop 1.
 profile yet, and `trigger` is `handoff`, `start`, `send`, `receive` or `return`.
 `loop_stopped` is logged once per prompt that reached its first turn; `word` is set for an
 unknown profile, redacted and cut at 64 characters.
-`changeover_reply` is logged once, before `loop_stopped` and the chat line, for four stops:
-`handoff_not_written`, `handoff_not_complete`, `message_not_written` and `status_not_confirmed`.
+`changeover_reply` is logged once, before `loop_stopped` and the chat line, for five stops:
+`handoff_not_written`, `handoff_not_complete`, `message_not_written`, `send_not_complete` and
+`status_not_confirmed`.
 These are the stops where the agent may have said a step was done that the files do not show.
 `excerpt` is the first 300 characters of what the agent said in the turn that was checked (for a
 suggested command, the turn that suggested it). The whole text is redacted first and then cut, so
@@ -623,39 +646,43 @@ The trip is open while the record's `parked` slot is set; the steps keep nothing
 
 - **Start.** A turn ends with one `@send to=<Profile>` suggestion and `checkStatus` with `send`
   confirms the sender's file. The service shows "Changeover: sending `@send to=<Profile>`" and
-  sends it to the sender's session. The sender writes `MESSAGE.md` and sets its own file to
-  `waiting`. After that turn the refused-call check runs, then `checkHandoff` on
-  `MESSAGE_PATH`. Then `applyActivation(record, '@receive', { fresh: true, park: true })`
-  resolves the target first, and only then saves the sender's driver, model, session id and
-  profile in `record.parked`.
+  sends it to the sender's session. The sender writes `MESSAGE.md` and, as its last step, sets its
+  own file to `sent` for the target. After that turn the gate runs: the refused-call check,
+  `checkHandoff` on `MESSAGE_PATH`, the profile check and the `receive` status check. Then
+  `applyActivation(record, '@receive', { fresh: true, park: true })` resolves the target first,
+  and only then saves the sender's driver, model, session id and profile in `record.parked`.
   The sender's session is not released. A target that cannot be resolved changes nothing. The
   service shows "Changeover: sending `@receive`" and the line `Side trip: <Profile>`, and the
   target starts in a fresh session on the driver and model its registry entry asks for.
-- **Inside the trip.** Only `@send` moves it. Each move runs the same checks, reads the status
-  file of the profile that is running, and releases that profile's session once the next target
-  is resolved. A move never releases the parked session. A handoff in a trip, suggested or
-  typed, stops with `handoff_in_trip` and sends nothing.
+- **Inside the trip.** Only `@send` moves it. Each move runs the same gate, with the `receive`
+  check reading the status file of the profile that is running, and releases that profile's
+  session once the next target is resolved. A stop at the gate leaves the trip open and the
+  running session unreleased. A move never releases the parked session. A handoff in a trip,
+  suggested or typed, stops with `handoff_in_trip` and sends nothing.
 - **End.** A turn in the trip ends normally and suggests nothing, and `checkStatus` with `end`
   confirms the profile's file: fresh, `complete`, no `next`. Ending the trip
   releases the running session (a failure is logged as `release_failed` and does not stop the
   trip's end), puts the parked driver, model, session id and profile back on the record, and
   empties the slot. The profile is not resolved again, so the main thread resumes on the driver,
   model and session it had.
-- **Return.** The service sends the restored session one fixed prompt, shown like any command,
-  then the line `Back to <Profile>`: "The side trip to <Profile> is finished. Its results are in
-  the files it changed and in the workflow log. Continue your work." It names the last profile of
-  the trip and carries no result. It holds no `@` or `/` word and does not begin with `as`, so it
-  is never taken for a command. The return is one profile hop. After it the main thread goes on
-  as before: a handoff suggested in the return turn is carried.
+- **Return.** The service shows "Changeover: sending `<prompt>`", then the heading
+  `# Back with <Profile>` as a paragraph of its own, then sends the restored session one fixed
+  prompt: "The side trip to <Profile> is finished. Its results are in the files it changed and in
+  the workflow log. Continue your work." The heading names the canonical profile of the restored
+  session and holds no rule count and no workflow id. No `Back to` line is shown with it. The
+  prompt names the last profile of the trip and carries no result. It holds no `@` or `/` word
+  and does not begin with `as`, so it is never taken for a command. The return is one profile
+  hop. After it the main thread goes on as before: a handoff suggested in the return turn is
+  carried.
 - **Between prompts.** A stop leaves the trip open, for example `status_not_confirmed` when a
   side profile asked a question. The user's next prompt goes to the running (side) session, and
   the trip can end in that prompt. A prompt sent while a turn runs is rejected as a turn in
   progress.
 - **Typed commands.** `@send` or `/send` as a whole word is carried like a typed handoff: the
-  refused-call check and the message-file check run, then `@receive` starts the target, with no
-  status check and no comparison with the typed argument. Inside a trip it moves the trip. A
-  typed handoff inside a trip stops with `handoff_in_trip`. A prompt that holds both stops with
-  `several_suggestions`.
+  gate runs (the refused-call check, the message-file check, the profile check and the `receive`
+  status check), then `@receive` starts the target, with no comparison with the typed argument.
+  A chat with no profile cannot send. Inside a trip it moves the trip. A typed handoff inside a
+  trip stops with `handoff_in_trip`. A prompt that holds both stops with `several_suggestions`.
 - **Cancel, failures, disconnect.** A cancel in a side turn ends the turn and releases nothing;
   the trip stays open and the next prompt carries on in the side session. A cancel in the return
   turn finds the slot already empty. An abnormal end, a failed delivery or a throw in a side
@@ -1176,7 +1203,7 @@ layer, such as start-up and configuration messages (the `reason` of
 goes in it; it goes in the diagnostic log. Neither log holds the user's
 content: prompt text, the agent's reply text, tool titles, diffs or raw
 tool input, with one exception: `changeover_reply` (see "Changeover step") holds a redacted
-excerpt of the agent's reply text, for the four stops where it explains why a changeover did
+excerpt of the agent's reply text, for the five stops where it explains why a changeover did
 not go on. The canary tests enforce this for the service log.
 
 The shared writer passes every string value that contains a space or a

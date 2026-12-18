@@ -18,6 +18,8 @@ The chat lines are listed under "When the service stops" in `acp-jetbrains.md`. 
 - **A call was not approved:** see "A call was not approved".
 - **The profile did not finish the handoff, or a suggested step is not confirmed:** the line
   names the status file's outcome. See "The profile did not finish the handoff".
+- **The profile did not finish the send, or the chat has no profile for a send:** see "The
+  profile did not finish the send".
 - **"Automatic changeover stopped.":** the turn ended early or failed. Read the line or error
   above it. The text already shown stays. Send a prompt to carry on in the same profile, or
   type a handoff.
@@ -45,7 +47,8 @@ and type `@start`.
 The service checks `.amazonq/work/current/MESSAGE.md` before it sends `@receive`, as it checks
 the handoff file before `@start`. It stops when the file is missing, was not written during
 this step, or names a different profile than the one the service sent. The causes and the fix
-are the same: open the file and read `## To`, then type `@send to=<Profile>` again.
+are the same: open the file and read `## To`, then type `@send to=<Profile>` again. This check
+comes before the status file check, so this stop shows first when both would fail.
 
 ## A call was not approved
 
@@ -99,6 +102,30 @@ service found:
 Read the profile's last message and the `changeover_reply` entry in `.workflow/work/acp.log`,
 then type `@handoff to=<Target>` again. A suggested step that the status file does not confirm
 (`ready` is needed) is handled the same way: type the command the line shows.
+
+## The profile did not finish the send
+
+The service sends `@receive` only when the sending profile's status file says `sent` for the
+target. The profile writes it last, after the message file, its log line and its auto-suspend
+update. The service does not read `workflow.log` and does not check those steps itself. No side
+trip starts when the file does not say `sent`, and the sender's session is left as it was. Your
+next prompt goes to it, or, when the send was a move inside a side trip, to the profile that was
+running. The outcome in the line says what the service found:
+
+- `not_ready`: the file does not say `sent`. `waiting` means the profile asked you something, or
+  a step failed or was refused, and said so. `ready` is the file the profile wrote before the
+  send, and `complete` is the file of a finished handoff: neither is a finished send.
+- `stale` or `missing`: the profile wrote no new status file during this turn. A step may have
+  been refused before the profile could write it.
+- `mismatch`, `invalid` or `ambiguous`: the file names another target or a handoff, a `sent`
+  file has no usable next step, the file does not follow the format, or there is more than one
+  fresh file.
+
+Answer the profile if it asked a question. Read its last message and the `changeover_reply` entry
+in `.workflow/work/acp.log`, then type `@send to=<Target>` again.
+
+A chat with no profile cannot send. The line is "`@receive` was not sent: this chat has no
+profile, so no status file can be checked." Enter `@as <Profile>`, then type the send again.
 
 ## A side trip stays open
 
@@ -154,13 +181,14 @@ grep -E 'changeover_sent|loop_stopped|changeover_reply|governance_outcome' .work
   profile only. It is redacted and cut at 64 characters.
 - `changeover_reply`: `sessionId`, `reason` and `excerpt`. It is logged just before
   `loop_stopped` when the stop is `handoff_not_written`, `handoff_not_complete`,
-  `message_not_written` or `status_not_confirmed`. `excerpt` is the first 300 characters of what
-  the agent said in the turn the service checked, with secrets removed first. Use it to see
-  whether the profile claimed a step (for example "handoff written") that the files do not show.
+  `message_not_written`, `send_not_complete` or `status_not_confirmed`. `excerpt` is the first 300
+  characters of what the agent said in the turn the service checked, with secrets removed first.
+  Use it to see whether the profile claimed a step (for example "handoff written") that the files
+  do not show.
 - The reasons are `no_suggestion`, `several_suggestions`, `no_target`, `unknown_profile`,
   `call_refused`, `handoff_not_written`, `message_not_written`, `handoff_in_trip`,
-  `status_not_confirmed`, `handoff_not_complete`, `no_profile`, `abnormal_end`, `failed` and
-  `cancelled`.
+  `status_not_confirmed`, `handoff_not_complete`, `send_not_complete`, `no_profile`,
+  `abnormal_end`, `failed` and `cancelled`.
 - `governance_outcome`: how a call that asked ended: `sessionId`, `callId`, `action`,
   `answeredBy` and sometimes `reason`. `reason: explain` marks a "Reject and ask why". The entry is
   a Reject's plus that mark, so the number of `explain` entries is the number of times you pressed

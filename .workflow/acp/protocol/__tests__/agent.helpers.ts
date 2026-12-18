@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import { createAgent } from '../agent/index.js';
+import { stopLine } from '../agent/loop-stops.js';
 import type { Lstat } from '../agent/ask-title.js';
 import { rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -552,6 +553,7 @@ export function createScriptedDriver(name = 'scripted') {
  * `offset` ms from now (ahead by default, so it is fresh whatever the clock grain).
  * `writeStatus` writes the `ready` status file of a profile that hands off to `to`, dated the same way.
  * `writeComplete` writes the `complete` status file of a profile that finished a handoff to `to`.
+ * `writeSent` writes the `sent` status file of a profile that finished a send to `to`.
  * `writeMessage` writes the message file under `dir` naming a profile, dated the same way.
  * `chats` lists the ids of the chats opened through the agent.
  */
@@ -588,8 +590,11 @@ export function loopRig(
    const writeStatus  = (profile: string, to: string, offset?: number) => readyFile(dir, profile, to, {}, offset);
    const writeComplete = (profile: string, to: string, offset?: number) =>
       completeFile(dir, profile, to, {}, offset);
+   const writeSent = (profile: string, to: string, offset?: number) => sentFile(dir, profile, to, {}, offset);
    const writeMessage = (profile: string, offset?: number) => messageFile(dir, profile, offset);
-   return { ...made, scripted, commands, chats, writeHandoff, writeStatus, writeComplete, writeMessage };
+   return {
+      ...made, scripted, commands, chats, writeHandoff, writeStatus, writeComplete, writeSent, writeMessage,
+   };
 }
 
 /**
@@ -650,6 +655,22 @@ export function completeFile(
    return readyFile(dir, profile, to, { status: 'complete', ...overrides }, offset);
 }
 
+/**
+ * A valid `sent` file of `profile` for a finished send to `to`: what a profile writes last in a send
+ * turn. It has the name `readyFile` gives, so it replaces the profile's ready file; `overrides` and
+ * `offset` are as for `readyFile`.
+ */
+export function sentFile(
+   dir: string, profile: string, to: string, overrides: Record<string, unknown> = {}, offset?: number,
+): string
+{
+   return readyFile(dir, profile, to, { status: 'sent', next: { command: 'send', to }, ...overrides }, offset);
+}
+
+/** A `waiting` file of `profile`: it asked the user something, so it has no `next`. */
+export const waitingFile = (dir: string, profile = 'Enforcer', to = 'Doctor'): string =>
+   readyFile(dir, profile, to, { status: 'waiting', next: undefined });
+
 export type LoopRig = ReturnType<typeof loopRig>;
 
 /** Planner and PromptEngineer and Architect on alpha, Enforcer and Doctor on beta. */
@@ -704,11 +725,11 @@ export const suggestsSend = (rig: LoopRig, from: string, to: string) => [
    say(sendLine(to)),
 ];
 
-/** The turn after `@send to=<to>`: `from` writes the message file naming `to`, marks itself waiting, says so. */
+/** The turn after `@send to=<to>`: `from` writes the message file naming `to`, marks itself sent, says so. */
 export const sendTurn = (rig: LoopRig, from: string, to: string) => [
    act(() => {
       rig.writeMessage(to);
-      readyFile(rig.workDir, from, to, { status: 'waiting', next: undefined });
+      rig.writeSent(from, to);
    }),
    say('Message written.'),
 ];
@@ -774,7 +795,56 @@ export const unconfirmed: Array<[string, (rig: LoopRig, dir: string) => void]> =
       readyFile(dir, 'Planner', 'Enforcer', { status: 'started', next: undefined });
    }],
    ['mismatch',  rig => { rig.writeStatus('Planner', 'Architect'); }],
+   ['not_ready', (_rig, dir) => { sentFile(dir, 'Planner', 'Enforcer'); }],
 ];
+
+/**
+ * How Enforcer's status file can fail to confirm a send to Doctor, by outcome and by how the file is
+ * left. Each entry leaves the status folder under `dir` in that state; run it inside the send turn,
+ * after the message file is written.
+ */
+export const unconfirmedReceive: Array<[string, string, (rig: LoopRig, dir: string) => void]> = [
+   ['missing',   'no status folder', (_rig, dir) => {
+      rmSync(join(dir, STATUS_DIR), { recursive: true, force: true });
+   }],
+   ['stale',     'the sent file, aged', rig => { rig.writeSent('Enforcer', 'Doctor', -60_000); }],
+   ['stale',     'the ready file of the turn before, aged', (_rig, dir) => {
+      readyFile(dir, 'Enforcer', 'Doctor', { next: { command: 'send', to: 'Doctor' } }, -60_000);
+   }],
+   ['ambiguous', 'a sent file and a second fresh file', (rig, dir) => {
+      rig.writeSent('Enforcer', 'Doctor');
+      statusFile(dir, 'Enforcer-wf-b.json', 'not json');
+   }],
+   ['invalid',   'a file that is not JSON', (_rig, dir) => {
+      statusFile(dir, 'Enforcer-wf-test.json', 'not json');
+   }],
+   ['invalid',   'a sent file with no next', (_rig, dir) => {
+      sentFile(dir, 'Enforcer', 'Doctor', { next: undefined });
+   }],
+   ['not_ready', 'a waiting file', (_rig, dir) => {
+      waitingFile(dir);
+   }],
+   ['not_ready', 'a ready file', (_rig, dir) => {
+      readyFile(dir, 'Enforcer', 'Doctor', { next: { command: 'send', to: 'Doctor' } });
+   }],
+   ['not_ready', 'a started file', (_rig, dir) => {
+      readyFile(dir, 'Enforcer', 'Doctor', { status: 'started', next: undefined });
+   }],
+   ['not_ready', 'a complete file with no next', (_rig, dir) => {
+      completeFile(dir, 'Enforcer', 'Doctor', { next: undefined });
+   }],
+   ['not_ready', 'a complete file with a send to Doctor', (_rig, dir) => {
+      completeFile(dir, 'Enforcer', 'Doctor', { next: { command: 'send', to: 'Doctor' } });
+   }],
+   ['mismatch',  'a sent file for Planner', (_rig, dir) => { sentFile(dir, 'Enforcer', 'Planner'); }],
+   ['mismatch',  'a sent file that names a handoff to Doctor', (_rig, dir) => {
+      sentFile(dir, 'Enforcer', 'Doctor', { next: { command: 'handoff', to: 'Doctor' } });
+   }],
+];
+
+/** The line a stop after a send shows, for the sender's file and the outcome. */
+export const notComplete = (outcome: string, from = 'Enforcer', target = 'Doctor') =>
+   stopLine('send_not_complete', undefined, true, { from, target, outcome });
 
 /**
  * How Planner's status file can fail to confirm the start of a handoff to Enforcer, by outcome. Each
@@ -794,6 +864,7 @@ export const unconfirmedStart: Array<[string, (rig: LoopRig, dir: string) => voi
    ['invalid',   (_rig, dir) => { statusFile(dir, 'Planner-wf-test.json', 'not json'); }],
    ['not_ready', (_rig, dir) => { readyFile(dir, 'Planner', 'Enforcer'); }],
    ['mismatch',  rig => { rig.writeComplete('Planner', 'Architect'); }],
+   ['not_ready', (_rig, dir) => { sentFile(dir, 'Planner', 'Enforcer'); }],
 ];
 
 /** Scripts a chain on one driver: each profile suggests the next; each handoff turn writes the file. */

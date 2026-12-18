@@ -49,8 +49,8 @@ Notes:
 - Adjust `command`/`args` to match how your environment runs the entry
   point (for example, a compiled `index.js` or a TypeScript runner).
 - The installer writes `.workflow/acp/start.mjs` and all required dependencies into
-  `.workflow/acp/package.json` and `.workflow/acp/package-lock.json`. Run `npm ci` there
-  once after installation to prepare the service dependencies.
+  `.workflow/acp/package.json` and `.workflow/acp/package-lock.json`.
+  Run `npm ci` there once after installation to prepare the service dependencies.
 
 ## Transport
 
@@ -142,8 +142,12 @@ There is one side trip at a time. A profile starts one with a last message like 
 The profile first writes its status file with `ready` and a send to that profile. Then the
 service goes on, and you see these lines in the chat:
 
-1. `Changeover: sending @send to=Doctor`. The profile writes `.amazonq/work/current/MESSAGE.md`.
-2. The service checks that the message was written for this step and names a known profile.
+1. `Changeover: sending @send to=Doctor`. The profile writes `.amazonq/work/current/MESSAGE.md`,
+   and last of all its status file with `sent` and a send to Doctor.
+2. The service checks that no call of the step was refused, that the message was written for
+   this step and names a known profile, that the chat has a profile, and that the profile's
+   status file says `sent` for Doctor. If one check fails, no side trip starts (see "When the
+   service stops").
 3. `Changeover: sending @receive`, then `Side trip: Doctor`. Doctor starts in a fresh agent
    session, with the driver and model its registry entry asks for. Its work streams into the
    chat. The first profile's session is kept, not ended, while the side trip runs.
@@ -151,8 +155,8 @@ service goes on, and you see these lines in the chat:
    move ends the session of the profile that sent it. The kept session is never ended.
 5. The trip ends when a profile's last message suggests nothing and its status file says
    `complete`. The service then ends that session, shows the fixed return prompt it sends to
-   the first profile, then `Back to Enforcer`. The first profile carries on in its own
-   session, with everything it had before.
+   the first profile, then the heading `# Back with Enforcer`. The first profile carries on in
+   its own session, with everything it had before.
 
 - **The return carries no result.** The prompt only says the side trip finished and names its
   last profile. The first profile finds the result in the files the trip changed and in the
@@ -162,10 +166,14 @@ service goes on, and you see these lines in the chat:
   the trip can end in that prompt.
 - **A side trip moves only by a send.** A handoff inside one, suggested or typed, stops the
   service with a line. Type `@send to=<Profile>` to move the trip.
+- **A question does not start a trip.** If the profile asks you something instead of finishing
+  the send, its status file says `waiting`, so the service does not send `@receive`. Answer,
+  then type `@send to=<Profile>` again.
 - **You can type the send yourself.** A prompt that holds `@send` or `/send` as a whole word
-  counts, like a typed handoff: the service checks that no call was refused and that the
-  message file was written, sends `@receive`, and does not look at the status file. A prompt
-  that holds both a handoff and a send stops.
+  counts, like a typed handoff: the service makes the same checks after the step (no call
+  refused, the message file written, a profile in the chat, a status file that says `sent`) and
+  then sends `@receive`. A chat with no profile cannot send. A prompt that holds both a handoff
+  and a send stops.
 - **Stop ends the turn only.** The side trip stays open, and your next prompt goes to the profile
   that was running.
 - **Closing the chat ends everything**, including the kept session.
@@ -250,12 +258,18 @@ where noted. You then type the next command.
   written for this turn, or it names a different profile (.amazonq/work/current/MESSAGE.md).
   Run `@send to=<Target>` again."
 - **The chat has no profile:** "`@start` was not sent: this chat has no profile, so no status
-  file can be checked. Enter `@as <Profile>`, then run `@handoff to=<Target>` again."
+  file can be checked. Enter `@as <Profile>`, then run `@handoff to=<Target>` again." After a
+  send the line starts "`@receive` was not sent" and ends "then run `@send to=<Target>` again."
 - **The profile did not finish the handoff:** "`@start` was not sent: the <Profile> status file
   does not say `complete` for <Target> (<outcome>). Run `@handoff to=<Target>` again." The
   profile writes `complete` last, after the handoff file, the clean-up, the log line and the
   auto-suspend update. If one of those steps failed or was refused, the profile writes
   `waiting` and says so, or writes nothing. Both give this line.
+- **The profile did not finish the send:** "`@receive` was not sent: the <Profile> status file
+  does not say `sent` for <Target> (<outcome>). Run `@send to=<Target>` again." The profile
+  writes `sent` last, after the message file, the log line and the auto-suspend update. If one
+  of those steps failed or was refused, or the profile asked you a question instead, it writes
+  `waiting`, or writes nothing. All of these give this line, and no side trip starts.
 - **A handoff inside a side trip:** "A side trip moves only by a send. Enter the command you
   want, for example `@send to=<Profile>`."
 - **A suggested step the status file does not confirm:** "`@handoff to=<Target>` was not sent:
@@ -273,7 +287,8 @@ where noted. You then type the next command.
   - `invalid`: the status file cannot be read or does not follow the format.
   - `not_ready`: the status file says the profile is still working or waiting, for example
     for your answer to a question. After a handoff, `waiting` means a step failed or was
-    refused, and `ready` is not enough: the file must say `complete`.
+    refused, and `ready` is not enough: the file must say `complete`. After a send the file must
+    say `sent`: `waiting`, `ready` and `complete` are not enough.
   - `mismatch`: the status file hands off to another profile, or by another command. At the end
     of a side trip, a file that names any next step.
 

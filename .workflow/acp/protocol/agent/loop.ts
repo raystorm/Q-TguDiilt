@@ -39,8 +39,9 @@ export function createLoop(
     * normally, the step the workflow calls for. The last command was a handoff, typed or sent: no call
     * of its turn may have been refused, the handoff file is checked, the sending profile's status file
     * must say it completed the handoff, and `@start` runs in a fresh session. The last command was a
-    * send, typed or sent: no call of its turn may have been refused, the message file is checked and
-    * `@receive` runs in a fresh session; from the
+    * send, typed or sent: no call of its turn may have been refused, the message file is checked, the
+    * chat must have a profile, its status file must say it sent the message, and `@receive` runs in a
+    * fresh session; from the
     * main thread the running session is parked, which opens a side trip, and inside the trip the
     * sender's session is released. Otherwise the completion block of the turn's text names the next
     * step: when the profile's status file confirms it, `@handoff to=<profile>` or `@send
@@ -208,7 +209,18 @@ export function createLoop(
                   ? stop('message_not_written', 'end_turn', undefined, { target: sentTo })
                   : stop('unknown_profile', 'end_turn', checked.word);
             }
+            // Before firing @receive, the sending profile's status file must say `sent` for this
+            // message: the profile's word that every step is done. A chat with no profile has no file.
             const from = record.profile;
+            if (undefined === from) {
+               return stop('no_profile', 'end_turn', undefined, { target: checked.target, turn: 'send' });
+            }
+            const outcome = readStatus('receive', checked.target);
+            if ('confirmed' !== outcome) {
+               return stop(
+                  'send_not_complete', 'end_turn', undefined, { from, target: checked.target, outcome },
+               );
+            }
             // From the main thread the running session is parked; inside the trip it is released.
             const options = trip ? { fresh: true } : { fresh: true, park: true };
             if (!await applyActivation(record, '@receive', options)) {

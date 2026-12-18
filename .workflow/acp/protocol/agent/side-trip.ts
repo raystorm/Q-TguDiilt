@@ -17,8 +17,8 @@ export const returnPrompt = (profile: string) =>
 /** The chat line when a side-trip profile starts. */
 export const sideTripLine = (profile: string) => `Side trip: ${profile}`;
 
-/** The chat line at the return. */
-export const backLine = (profile: string) => `Back to ${profile}`;
+/** The chat line at the return: a heading, in a paragraph of its own. */
+export const backLine = (profile: string) => `# Back with ${profile}`;
 
 /** What the boundary needs to end a side trip: a way to release the session that is running. */
 export function createSideTrip(

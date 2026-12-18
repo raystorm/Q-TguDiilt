@@ -613,4 +613,34 @@ describe('the automated changeover process: the lines that name a command', () =
             + `different profile (${MESSAGE_PATH}). Run \`@send to=${target}\` again.`,
       ]);
    });
+
+   it('[H] a send that the status does not confirm shows one line with the three parts', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      const turn = [
+         act(() => { rig.writeMessage('Doctor'); rig.writeSent('Enforcer', 'Planner'); }), say('Message written.'),
+      ];
+
+      await runSend(rig, 'typed', turn, cx);
+
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Message written.',
+         '`@receive` was not sent: the Enforcer status file does not say `sent` for Doctor (mismatch). '
+            + 'Run `@send to=Doctor` again.',
+      ]);
+   });
+
+   it('[H] a typed send in a chat with no profile shows one line with the three parts', async () => {
+      const rig = makeRig();
+      const cx  = createCx();
+      rig.scripted.alpha.script([act(() => { rig.writeMessage('Doctor'); }), say('Message written.')]);
+
+      await sendPrompt(rig, await openChat(rig), '@send to=Doctor', cx);
+
+      expect(trimmed(cx).slice(-2)).toEqual([
+         'Message written.',
+         '`@receive` was not sent: this chat has no profile, so no status file can be checked. '
+            + 'Enter `@as <Profile>`, then run `@send to=Doctor` again.',
+      ]);
+   });
 });

@@ -22,7 +22,9 @@ import { HANDOFF_PATH, MESSAGE_PATH } from '../workflow-command.js';
  * - `status_not_confirmed`: the status file did not say what the next command, or the end of a side
  *   trip, needs.
  * - `handoff_not_complete`: after a handoff, the sender's status file did not confirm the start.
- * - `no_profile`: a handoff was made in a chat with no profile, so there is no status file to read.
+ * - `send_not_complete`: after a send, the sender's status file did not confirm the receive.
+ * - `no_profile`: a handoff or a send was made in a chat with no profile, so there is no status file
+ *   to read.
  *
  * From how a turn ends:
  * - `abnormal_end`: the turn ended on a limit or a refusal.
@@ -31,14 +33,16 @@ import { HANDOFF_PATH, MESSAGE_PATH } from '../workflow-command.js';
  */
 export type LoopStop =
    | BlockStopReason | 'call_refused' | 'handoff_not_written' | 'message_not_written' | 'handoff_in_trip'
-   | 'status_not_confirmed' | 'handoff_not_complete' | 'no_profile' | 'abnormal_end' | 'failed' | 'cancelled';
+   | 'status_not_confirmed' | 'handoff_not_complete' | 'send_not_complete' | 'no_profile' | 'abnormal_end'
+   | 'failed' | 'cancelled';
 
 /**
  * The stops after which the loop logs what the agent said in the turn it checked (`changeover_reply`):
  * the ones where the agent claimed a changeover step that the files do not show.
  */
 export const REPLY_STOPS: ReadonlySet<LoopStop> = new Set<LoopStop>([
-   'handoff_not_written', 'handoff_not_complete', 'message_not_written', 'status_not_confirmed',
+   'handoff_not_written', 'handoff_not_complete', 'message_not_written', 'send_not_complete',
+   'status_not_confirmed',
 ]);
 
 /** How many characters of that text the log keeps, after the text is redacted. */
@@ -74,10 +78,11 @@ export interface StopDetail {
  * The chat line that says why the loop stopped, or undefined when the stop has none. The word
  * (an unknown profile) is shown as the agent wrote it, capped at 64 characters. A failure or an
  * abnormal end shows a line only when the service sent a command in this prompt: an ordinary
- * prompt keeps its own end line. A handoff that does not start shows what was not sent, why, and the
- * command to type; `detail` carries the profile names and the outcome, never text read from a file,
- * and an unknown target is written `<Profile>`. A send that does not start, a suggested command and the
- * end of a side trip that the status file does not confirm show the same three parts.
+ * prompt keeps its own end line. A handoff or a send that does not start shows what was not sent, why,
+ * and the command to type; `detail` carries the profile names and the outcome, never text read from a
+ * file, and an unknown target is written `<Profile>`. A send in a chat with no profile has a line of its
+ * own. A suggested command, and the end of a side trip, that the status file does not confirm show the
+ * same three parts.
  */
 export function stopLine(
    reason: LoopStop, word: string | undefined, moved: boolean, detail: StopDetail = {},
@@ -111,8 +116,14 @@ export function stopLine(
          return `\`@start\` was not sent: the ${detail.from ?? '<Profile>'} status file does not say `
             + `\`complete\` for ${target} (${detail.outcome ?? 'unknown'}). ${retry}`;
       case 'no_profile':
-         return '`@start` was not sent: this chat has no profile, so no status file can be checked. '
-            + `Enter \`@as <Profile>\`, then run \`@handoff to=${target}\` again.`;
+         return 'send' === detail.turn
+            ? '`@receive` was not sent: this chat has no profile, so no status file can be checked. '
+               + `Enter \`@as <Profile>\`, then run \`@send to=${target}\` again.`
+            : '`@start` was not sent: this chat has no profile, so no status file can be checked. '
+               + `Enter \`@as <Profile>\`, then run \`@handoff to=${target}\` again.`;
+      case 'send_not_complete':
+         return `\`@receive\` was not sent: the ${detail.from ?? '<Profile>'} status file does not say `
+            + `\`sent\` for ${target} (${detail.outcome ?? 'unknown'}). Run \`@send to=${target}\` again.`;
       case 'message_not_written':
          return '`@receive` was not sent: the message file was not written for this turn, or it names a '
             + `different profile (${MESSAGE_PATH}). Run \`@send to=${target}\` again.`;

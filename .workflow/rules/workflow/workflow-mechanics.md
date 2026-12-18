@@ -164,23 +164,30 @@ When the user triggers a Begin command, profiles must:
 #### Context Status Output (MANDATORY)
 
 Immediately after profile activation *FROM* a changeover file,
+See foundation/terms.md for a full definition of changeover file.
 profile MUST output a Context Status block
 and then perform any other profile activation triggers.
 
-See foundation/terms.md for a full definition of changeover file.
+Output the rendered HTML block below.
+preserve the line breaks.
 
-# === Context Status ===
-## Profile: [ProfileName]
-## WorkflowId: [workflowId]
-## Rules Loaded: [count] files
-## Context: [percentage]%
-# ======================
+```html
+<h1>
+  === Context Status ===
+  <br>Profile: [ProfileName]
+  <br>WorkflowId: [workflowId]
+  <br>Rules Loaded: [count] files
+  <br>Context: [percentage]%
+  <br>=================
+</h1>
+```
 
 **Fields:**
 - **Profile:** Name of activated profile
 - **WorkflowId:** Current workflow ID from HANDOFF.md or MESSAGE.md
 - **Rules Loaded:** Count of rule files loaded (approximate, e.g., "12 files")
 - **Context:** Percentage of context window used (e.g., "45%")
+
 
 ### Types of Changeovers
 

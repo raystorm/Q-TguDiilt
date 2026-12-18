@@ -52,17 +52,18 @@ const ready = (overrides: Record<string, unknown> = {}): Record<string, unknown>
    ...overrides,
 });
 
-/**
- * A file the checked command confirms: a `ready` file that names Enforcer by that command, for
- * `end` a `complete` file with no `next`, or, for `start`, a `complete` file that names a handoff
- * to Enforcer.
- */
+/** What a file that each checked command confirms says: its status and its `next` (`end` has none). */
+const CONFIRMED: Record<StatusCommand, Record<string, unknown>> = {
+   handoff: { status: 'ready',    next: { command: 'handoff', to: 'Enforcer' } },
+   send:    { status: 'ready',    next: { command: 'send',    to: 'Enforcer' } },
+   start:   { status: 'complete', next: { command: 'handoff', to: 'Enforcer' } },
+   receive: { status: 'sent',     next: { command: 'send',    to: 'Enforcer' } },
+   end:     { status: 'complete', next: undefined },
+};
+
+/** A file the checked command confirms, from `CONFIRMED`; `overrides` replace its fields. */
 const valid = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
-   'end' === checked
-      ? ready({ status: 'complete', next: undefined, ...overrides })
-      : 'start' === checked
-         ? ready({ status: 'complete', ...overrides })
-         : ready({ next: { command: checked, to: 'Enforcer' }, ...overrides });
+   ready({ ...CONFIRMED[checked], ...overrides });
 
 /** Writes `content` as `name` in the status folder, `offset` ms from `STARTED` (fresh by default). */
 const put = (name: string, content: Content = valid(), offset = SECOND) =>
@@ -150,6 +151,7 @@ const NOT_READY: Content[] = [
 const WRONG_COMMANDS = {
    handoff: ['send', 'Handoff', 'HANDOFF', 'none'],
    send:    ['handoff', 'Send', 'SEND', 'none'],
+   receive: ['handoff', 'Send', 'SEND', 'none'],
 };
 
 // A `ready` file that does not agree with the prose (Enforcer).
@@ -511,6 +513,126 @@ describe('the start check', () => {
    });
 });
 
+describe('the receive check', () => {
+   beforeEach(() => { checked = 'receive'; });
+
+   // label, outcome, arrangement of the folder
+   const RECEIVE_ORDER: Array<[string, StatusOutcome, () => void]> = [
+      ['no folder', 'missing', () => {}],
+      ['an empty folder', 'missing', () => { mkdirSync(statusDir(), { recursive: true }); }],
+      ['only a stale sent file', 'stale', () => { put('Planner-wf-a.json', valid(), STALE); }],
+      ['only a fresh file of another profile', 'missing', () => {
+         put('Enforcer-wf-a.json', valid({ profile: 'Enforcer' }));
+      }],
+      ['two fresh files, one garbage and one sent', 'ambiguous', () => {
+         put('Planner-wf-a.json', 'not json');
+         put('Planner-wf-b.json');
+      }],
+      ['two fresh files and a stale one', 'ambiguous', () => {
+         put('Planner-wf-a.json');
+         put('Planner-wf-b.json', 'not json');
+         put('Planner-wf-c.json', valid(), STALE);
+      }],
+      ['one fresh unparseable file and a stale sent file', 'invalid', () => {
+         put('Planner-wf-a.json', 'not json');
+         put('Planner-wf-b.json', valid(), STALE);
+      }],
+      ['a fresh sent file and a stale garbage file', 'confirmed', () => {
+         put('Planner-wf-a.json');
+         put('Planner-wf-b.json', 'not json', STALE);
+      }],
+   ];
+
+   it.each(RECEIVE_ORDER)('[H] the order of outcomes: %s gives %s', (_label, outcome, arrange) => {
+      arrange();
+      expect(check().outcome).toBe(outcome);
+   });
+
+   it.each(RECEIVE_ORDER)('the check only reads: %s gives %s', (_label, _outcome, arrange) => {
+      arrange();
+      const before = snapshot();
+      check();
+      expect(snapshot()).toEqual(before);
+   });
+
+   it('[H] a fresh sent file that names a send to the target confirms', () => {
+      put('Planner-wf-a.json');
+      expect(check()).toStrictEqual({ outcome: 'confirmed' });
+   });
+
+   it.each(['Enforcer', 'enforcer', 'ENFORCER', 'Verifier'])('[H] next.to "%s" resolves to the profile', to => {
+      put('Planner-wf-a.json', valid({ next: { command: 'send', to } }));
+      expect(check().outcome).toBe('confirmed');
+   });
+
+   it.each(['Architect', 'Dr', 'Nobody', 'x'.repeat(200), '../../etc/passwd'])(
+      '[H] a sent file for "%s" is a mismatch', to => {
+         put('Planner-wf-a.json', valid({ next: { command: 'send', to } }));
+         expect(check().outcome).toBe('mismatch');
+      },
+   );
+
+   it('[H] the profile asked for decides: a send to Enforcer is a mismatch for Architect', () => {
+      put('Planner-wf-a.json');
+      expect(check('Planner', 'Architect').outcome).toBe('mismatch');
+   });
+
+   // Any status but exactly `sent`, with `next` kept or omitted.
+   const NOT_SENT: Content[] = ['waiting', 'ready', 'started', 'complete', 'Sent', 'SENT', ' sent', 'sent ']
+      .flatMap(status => [valid({ status }), valid({ status, next: undefined })]);
+
+   it.each(NOT_SENT)('[H] a fresh file holding %j is not ready', content => {
+      put('Planner-wf-a.json', content);
+      expect(check().outcome).toBe('not_ready');
+   });
+
+   // `sent` without a usable `next`.
+   const NO_USABLE_NEXT: unknown[] = [
+      undefined, null, 'send', [], {}, { command: 'send' }, { to: 'Enforcer' },
+      { command: '', to: 'Enforcer' }, { command: 'send', to: '' },
+      { command: 1, to: 'Enforcer' }, { command: 'send', to: 1 },
+   ];
+
+   it.each(NO_USABLE_NEXT)('[H] a sent file whose next is %j is invalid', next => {
+      put('Planner-wf-a.json', valid({ next }));
+      expect(check().outcome).toBe('invalid');
+   });
+
+   it.each(WRONG_COMMANDS.receive)('[H] a sent file whose next.command is "%s" is a mismatch', wrong => {
+      put('Planner-wf-a.json', valid({ next: { command: wrong, to: 'Enforcer' } }));
+      expect(check().outcome).toBe('mismatch');
+   });
+
+   // Another schema, another profile, or none.
+   const OTHER_SHAPE: Array<Record<string, unknown>> = [
+      { schema: 2 }, { schema: '1' }, { schema: undefined }, { profile: 'Enforcer' }, { profile: undefined },
+   ];
+
+   it.each(OTHER_SHAPE)('[H] a fresh sent file with %j is invalid', overrides => {
+      put('Planner-wf-a.json', valid(overrides));
+      expect(check().outcome).toBe('invalid');
+   });
+
+   // label, milliseconds from the start, outcome
+   const RECEIVE_AGES: Array<[string, number, StatusOutcome]> = [
+      ['1 ms before', -1, 'stale'],
+      ['exactly at',  0,  'confirmed'],
+      ['1 ms after',  1,  'confirmed'],
+   ];
+
+   it.each(RECEIVE_AGES)('[H] a file modified %s the start is %s', (_label, offset, outcome) => {
+      put('Planner-wf-a.json', valid(), offset);
+      expect(check().outcome).toBe(outcome);
+   });
+
+   it('fields the check does not read change nothing', () => {
+      put('Planner-wf-a.json', valid({
+         note: 'x', workflowId: 'any text at all', next: { command: 'send', to: 'Enforcer', extra: [1] },
+      }));
+      expect(check().outcome).toBe('confirmed');
+   });
+});
+
 describe('the commands do not cross', () => {
    it('[H] a send file confirms for a send to another profile', () => {
       put('Enforcer-wf-a.json', ready({ profile: 'Enforcer', next: { command: 'send', to: 'Doctor' } }));
@@ -547,9 +669,19 @@ describe('the commands do not cross', () => {
       expect(check('Planner', 'Enforcer', 'start')).toStrictEqual({ outcome: 'confirmed' });
       expect(check('Planner', 'Enforcer', 'end')).toStrictEqual({ outcome: 'mismatch' });
    });
+
+   it.each<StatusCommand>(['handoff', 'send', 'start', 'end'])('[H] a sent file is not ready for a %s', asked => {
+      put('Planner-wf-a.json', ready({ status: 'sent', next: { command: 'send', to: 'Enforcer' } }));
+      expect(check('Planner', 'Enforcer', asked)).toStrictEqual({ outcome: 'not_ready' });
+   });
+
+   it('[H] a ready file that names a send is not ready for a receive', () => {
+      put('Planner-wf-a.json', ready({ next: { command: 'send', to: 'Enforcer' } }));
+      expect(check('Planner', 'Enforcer', 'receive')).toStrictEqual({ outcome: 'not_ready' });
+   });
 });
 
-describe.each([...COMMANDS, 'end', 'start'] as const)('status file values are data for %s', command => {
+describe.each([...COMMANDS, 'end', 'start', 'receive'] as const)('status file values are data for %s', command => {
    beforeEach(() => { checked = command; });
 
    // overrides of a ready file, outcome
